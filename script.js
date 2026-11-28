@@ -298,7 +298,7 @@ let currentCalDate = new Date();
 function updateThemeColorMeta(isDark) {
   const meta = document.querySelector('meta[name="theme-color"]');
   if (meta) {
-    meta.setAttribute('content', isDark ? '#0b111e' : '#f3f6fa');
+    meta.setAttribute('content', isDark ? '#0a0a0a' : '#f3f6fa');
   }
 }
 

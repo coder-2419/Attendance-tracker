@@ -1646,3 +1646,119 @@ body.dark-mode .timetable-date-picker {
   background: var(--bg-color);
   border: 1px solid var(--border-color);
 }
+
+/* ========================================================
+   BUTTON INTERACTION ANIMATIONS (NEW CONTROLS)
+   ======================================================== */
+@keyframes buttonPopIn {
+  0% { opacity: 0; transform: translateY(4px) scale(0.97); }
+  100% { opacity: 1; transform: translateY(0) scale(1); }
+}
+
+@keyframes markingStoppedGlow {
+  0%, 100% { box-shadow: 0 0 0 0 rgba(16, 185, 129, 0.25); }
+  50% { box-shadow: 0 0 0 5px rgba(16, 185, 129, 0); }
+}
+
+.weekly-planner-btn,
+.planner-day-toggle,
+.planner-slot-chip,
+.btn-slot-note,
+.course-notes-chip,
+.exam-countdown-banner,
+.timetable-date-picker,
+.editing-date-banner button,
+.home-semester-bar select,
+.marking-toggle-btn,
+.settings-tool-block button {
+  transition: transform 0.2s cubic-bezier(0.22, 1, 0.36, 1),
+              box-shadow 0.2s ease,
+              border-color 0.2s ease,
+              background-color 0.2s ease,
+              color 0.2s ease,
+              filter 0.2s ease;
+  will-change: transform;
+}
+
+.weekly-planner-btn:hover,
+.planner-day-toggle:hover,
+.planner-slot-chip:hover,
+.btn-slot-note:hover,
+.course-notes-chip:hover,
+.exam-countdown-banner:hover,
+.timetable-date-picker:hover,
+.editing-date-banner button:hover,
+.home-semester-bar select:hover,
+.marking-toggle-btn:hover,
+.settings-tool-block button:hover {
+  transform: translateY(-2px);
+  box-shadow: 0 6px 14px var(--header-shadow);
+}
+
+.weekly-planner-btn:active,
+.planner-day-toggle:active,
+.planner-slot-chip:active,
+.btn-slot-note:active,
+.course-notes-chip:active,
+.exam-countdown-banner:active,
+.timetable-date-picker:active,
+.editing-date-banner button:active,
+.home-semester-bar select:active,
+.marking-toggle-btn:active,
+.settings-tool-block button:active {
+  transform: translateY(0) scale(0.95);
+  box-shadow: none;
+}
+
+.marking-toggle-btn.stopped {
+  animation: markingStoppedGlow 2.4s ease-in-out infinite;
+}
+
+.heatmap-cell:not([data-level="empty"]) {
+  transition: transform 0.16s cubic-bezier(0.22, 1, 0.36, 1), box-shadow 0.16s ease, filter 0.16s ease;
+}
+.heatmap-cell:not([data-level="empty"]):hover {
+  transform: scale(1.25);
+  box-shadow: 0 2px 6px var(--header-shadow);
+  z-index: 2;
+}
+.heatmap-cell:not([data-level="empty"]):active {
+  transform: scale(0.9);
+}
+
+.editing-date-banner,
+.exam-countdown-banner {
+  animation: buttonPopIn 0.24s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .weekly-planner-btn,
+  .planner-day-toggle,
+  .planner-slot-chip,
+  .btn-slot-note,
+  .course-notes-chip,
+  .exam-countdown-banner,
+  .timetable-date-picker,
+  .editing-date-banner button,
+  .home-semester-bar select,
+  .marking-toggle-btn,
+  .settings-tool-block button,
+  .heatmap-cell {
+    transition: none;
+    animation: none;
+  }
+  .weekly-planner-btn:hover,
+  .planner-day-toggle:hover,
+  .planner-slot-chip:hover,
+  .btn-slot-note:hover,
+  .course-notes-chip:hover,
+  .exam-countdown-banner:hover,
+  .timetable-date-picker:hover,
+  .editing-date-banner button:hover,
+  .home-semester-bar select:hover,
+  .marking-toggle-btn:hover,
+  .settings-tool-block button:hover,
+  .heatmap-cell:not([data-level="empty"]):hover {
+    transform: none;
+  }
+}

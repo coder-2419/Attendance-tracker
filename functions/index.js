@@ -1,3 +1,4 @@
+const crypto = require("crypto");
 const functions = require("firebase-functions");
 const admin = require("firebase-admin");
 
@@ -6,15 +7,30 @@ if (!admin.apps.length) {
 }
 const db = admin.firestore();
 
+function timingSafeMatch(expected, actual) {
+  if (typeof expected !== "string" || typeof actual !== "string") return false;
+  const expectedBuf = Buffer.from(expected, "utf8");
+  const actualBuf = Buffer.from(actual, "utf8");
+  if (expectedBuf.length !== actualBuf.length) return false;
+  return crypto.timingSafeEqual(expectedBuf, actualBuf);
+}
+
 // Store this value in Firebase Secret Manager; never commit webhook secrets.
 exports.autoVerifyUpiWebhook = functions.runWith({ secrets: ["UPI_WEBHOOK_SECRET"] }).https.onRequest(async (req, res) => {
-  // 1. Authorization check
-  const incomingSecret = req.headers["x-webhook-secret"] || (req.body && req.body.secret);
-  if (!process.env.UPI_WEBHOOK_SECRET || incomingSecret !== process.env.UPI_WEBHOOK_SECRET) {
+  if (req.method !== "POST") {
+    return res.status(405).send("Method Not Allowed");
+  }
+
+  // 1. Authorization check (header-only, constant-time comparison)
+  const incomingSecret = req.get("x-webhook-secret") || "";
+  if (!process.env.UPI_WEBHOOK_SECRET || !timingSafeMatch(process.env.UPI_WEBHOOK_SECRET, incomingSecret)) {
     return res.status(401).send("Unauthorized request");
   }
 
-  const rawMessage = req.body.messageText || "";
+  const rawMessage = typeof req.body?.messageText === "string" ? req.body.messageText : "";
+  if (!rawMessage) {
+    return res.status(400).send("Missing messageText");
+  }
 
   // 2. Extract Order Code (matches AT followed by 4 digits, e.g., AT4821 or AT-4821)
   const orderMatch = rawMessage.match(/AT-?(\d{4})/i);
@@ -24,9 +40,15 @@ exports.autoVerifyUpiWebhook = functions.runWith({ secrets: ["UPI_WEBHOOK_SECRET
   if (!orderMatch) {
     return res.status(200).send("No order code found in email body.");
   }
+  if (!amountMatch) {
+    return res.status(200).send("No payment amount found in email body.");
+  }
 
   const orderId = "AT" + orderMatch[1];
-  const paidAmount = amountMatch ? parseFloat(amountMatch[1]) : 20;
+  const paidAmount = parseFloat(amountMatch[1]);
+  if (!Number.isFinite(paidAmount) || paidAmount <= 0) {
+    return res.status(400).send("Invalid payment amount.");
+  }
 
   try {
     const orderRef = db.collection("payment_orders").doc(orderId);
@@ -37,6 +59,9 @@ exports.autoVerifyUpiWebhook = functions.runWith({ secrets: ["UPI_WEBHOOK_SECRET
     }
 
     const orderData = orderDoc.data();
+    if (orderData.status === "approved") {
+      return res.status(200).send(`Order ${orderId} already approved.`);
+    }
 
     // Prevent underpayment attacks (e.g. paying ₹1 with the note)
     if (paidAmount < (orderData.amount || 20)) {

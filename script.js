@@ -469,7 +469,7 @@ if (auth) {
     if (user) {
       currentUser = user;
       setAppLocked(true);
-      if (authMenuItem) authMenuItem.innerHTML = `👤 ${user.displayName || user.email.split('@')[0]}`;
+      if (authMenuItem) authMenuItem.textContent = `👤 ${user.displayName || user.email.split('@')[0]}`;
       await loadUserDataFromFirestore(user.uid);
       listenToUserDocRealtime(user.uid);
       setAppLocked(false);
@@ -1381,11 +1381,13 @@ function renderUI() {
               let absActive = mark === 'absent' ? 'selected' : '';
               let cancelActive = mark === 'cancelled' ? 'selected' : '';
               
+              const safeCourseId = Number(cls.id);
+              const safeSlotStart = escapeEventAttribute(cls.start);
               inlineActions = `
               <div class="timeline-actions">
-                 <button class="btn-card-action btn-present-slot ${presActive}" aria-pressed="${mark === 'present'}" onclick="toggleSlotAttendance(${cls.id}, '${cls.start}', 'present')">Present</button>
-                 <button class="btn-card-action btn-absent-slot ${absActive}" aria-pressed="${mark === 'absent'}" onclick="toggleSlotAttendance(${cls.id}, '${cls.start}', 'absent')">Absent</button>
-                 <button class="btn-card-action btn-cancel-slot ${cancelActive}" aria-pressed="${mark === 'cancelled'}" onclick="toggleSlotAttendance(${cls.id}, '${cls.start}', 'cancelled')">${mark === 'cancelled' ? 'Cancelled · undo' : 'Cancelled'}</button>
+                 <button class="btn-card-action btn-present-slot ${presActive}" aria-pressed="${mark === 'present'}" onclick="toggleSlotAttendance(${safeCourseId}, '${safeSlotStart}', 'present')">Present</button>
+                 <button class="btn-card-action btn-absent-slot ${absActive}" aria-pressed="${mark === 'absent'}" onclick="toggleSlotAttendance(${safeCourseId}, '${safeSlotStart}', 'absent')">Absent</button>
+                 <button class="btn-card-action btn-cancel-slot ${cancelActive}" aria-pressed="${mark === 'cancelled'}" onclick="toggleSlotAttendance(${safeCourseId}, '${safeSlotStart}', 'cancelled')">${mark === 'cancelled' ? 'Cancelled · undo' : 'Cancelled'}</button>
               </div>`;
             }
 
@@ -1428,13 +1430,14 @@ function renderUI() {
     
     const percentage = total === 0 ? 0 : Math.round((totalPresent / total) * 100);
     const dashOffset = (2 * Math.PI * 34) - ((percentage / 100) * (2 * Math.PI * 34));
+    const safeCourseId = Number(course.id);
     let actionHTML = holidayMode 
-      ? `<div class="action-bar" id="action-${course.id}"><span style="font-weight: 800; color: var(--absent-btn);">HOLIDAY</span></div>` 
-      : `<div class="action-bar" id="action-${course.id}"><button class="btn-present" onclick="markAttendance(${course.id}, 'present')">PRESENT</button><button class="btn-absent" onclick="markAttendance(${course.id}, 'absent')">ABSENT</button></div>`;
+      ? `<div class="action-bar" id="action-${safeCourseId}"><span style="font-weight: 800; color: var(--absent-btn);">HOLIDAY</span></div>` 
+      : `<div class="action-bar" id="action-${safeCourseId}"><button class="btn-present" onclick="markAttendance(${safeCourseId}, 'present')">PRESENT</button><button class="btn-absent" onclick="markAttendance(${safeCourseId}, 'absent')">ABSENT</button></div>`;
 
     listContainer.innerHTML += `
       <div class="course-card-wrapper">
-        <div class="course-card" role="button" tabindex="0" aria-label="${escapeEventAttribute(course.name)}: ${percentage}% attendance. Show marking actions" onclick="toggleActionBar(${course.id})" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();toggleActionBar(${course.id})}">
+        <div class="course-card" role="button" tabindex="0" aria-label="${escapeEventAttribute(course.name)}: ${percentage}% attendance. Show marking actions" onclick="toggleActionBar(${safeCourseId})" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();toggleActionBar(${safeCourseId})}">
           <div class="progress-circle">
             <svg width="80" height="80">
               <circle cx="40" cy="40" r="34" stroke="var(--absent-btn)" stroke-width="7" fill="transparent" />
@@ -1454,7 +1457,7 @@ function renderUI() {
 }
 
 function openWhatIfSimulator() {
-  const options = courses.map(c => `<option value="${c.id}">${escapeEventText(c.name)}</option>`).join('');
+  const options = courses.map(c => `<option value="${Number(c.id)}">${escapeEventText(c.name)}</option>`).join('');
   const content = document.getElementById('modalContent');
   content.className = 'modal-content whatif-modal';
   content.innerHTML = `<button class="close-btn" onclick="forceCloseModal()" aria-label="Close simulator">×</button><h2>What-If Attendance Simulator</h2>${courses.length ? `<label>Course<select id="whatIfCourse" onchange="updateWhatIfProjection()">${options}</select></label><label>Future classes to attend: <output id="whatIfAttendValue">0</output><input id="whatIfAttend" type="range" min="0" max="100" value="0" oninput="updateWhatIfProjection()"></label><label>Future classes to miss: <output id="whatIfMissValue">0</output><input id="whatIfMiss" type="range" min="0" max="100" value="0" oninput="updateWhatIfProjection()"></label><button class="vpopup-btn vpopup-btn-cancel" onclick="resetWhatIfProjection()">Reset</button><div id="whatIfResult" aria-live="polite"></div>` : '<p>Add a course first to simulate attendance.</p>'}`;
@@ -2062,8 +2065,8 @@ function openModal(type) {
       html += `
         <h2>${userRole === 'admin' ? 'Administrator Account' : 'Student Account'}</h2>
         <div style="text-align:center; padding:15px 0;">
-          <p style="font-size:1.15rem; font-weight:700; color:var(--text-main);">${currentUser.displayName || 'Student'}</p>
-          <p style="font-size:0.9rem; color:var(--text-sub); margin-bottom:15px;">${currentUser.email}</p>
+          <p style="font-size:1.15rem; font-weight:700; color:var(--text-main);">${escapeEventText(currentUser.displayName || 'Student')}</p>
+          <p style="font-size:0.9rem; color:var(--text-sub); margin-bottom:15px;">${escapeEventText(currentUser.email || '')}</p>
           <div style="display:inline-block; padding:6px 14px; border-radius:20px; font-size:0.8rem; font-weight:700; background:${userRole === 'admin' ? 'var(--absent-btn)' : '#3498db'}; color:white; margin-bottom:15px;">
             ${userRole === 'admin' ? '🛡️ Administrator' : 'Student Account'}
           </div>
@@ -2157,7 +2160,7 @@ function openModal(type) {
     html += `<h2>History Log</h2><div class="history-list">`;
     if (historyLog.length === 0) html += `<p style="color:var(--text-sub);">No history yet.</p>`;
     historyLog.forEach(log => { 
-      html += `<div class="history-item"><span>${log.action}</span><span style="color:var(--text-sub); font-size:0.75rem;">${log.time}</span></div>`; 
+      html += `<div class="history-item"><span>${escapeEventText(log.action)}</span><span style="color:var(--text-sub); font-size:0.75rem;">${escapeEventText(log.time)}</span></div>`; 
     });
     html += `</div>`;
   } else if (type === 'setupCalendar') {
@@ -2167,9 +2170,9 @@ function openModal(type) {
         <label style="font-size:0.85rem; color:var(--text-sub);">Optional calendar reference (image or PDF)</label>
         <input type="file" id="calFileInput" accept="image/*, application/pdf" class="modal-input" />
         <label style="font-size:0.85rem; color:var(--text-sub);">Semester Start Date</label>
-        <input type="date" id="termStart" class="modal-input" value="${academicCalendar?.startDate || ''}" required />
+        <input type="date" id="termStart" class="modal-input" value="${escapeEventAttribute(academicCalendar?.startDate || '')}" required />
         <label style="font-size:0.85rem; color:var(--text-sub);">Semester End Date</label>
-        <input type="date" id="termEnd" class="modal-input" value="${academicCalendar?.endDate || ''}" required />
+        <input type="date" id="termEnd" class="modal-input" value="${escapeEventAttribute(academicCalendar?.endDate || '')}" required />
         <button class="btn-present" style="width:100%; padding:12px;" onclick="startCalendarSetup()">${academicCalendar?.startDate ? 'Save Semester Dates' : 'Continue'}</button>
       </div>`;
   } else if (type === 'calendarMode') {
@@ -2247,7 +2250,7 @@ function openModal(type) {
     if (courses.length === 0) {
       html += `<h2>Edit Attendance</h2><p style="color:var(--text-sub); margin-top:15px;">No courses available.</p>`;
     } else {
-      let options = courses.map(c => `<option value="${c.id}">${escapeEventText(c.name)}</option>`).join('');
+      let options = courses.map(c => `<option value="${Number(c.id)}">${escapeEventText(c.name)}</option>`).join('');
       html += `
         <h2>Edit Attendance</h2>
         <div style="margin-top:15px; text-align: left;">
@@ -2267,7 +2270,7 @@ function openModal(type) {
       html += `
         <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:12px; border-bottom:1px solid var(--border-color); padding-bottom:8px;">
           <span style="font-size:0.9rem; font-weight:700;">${escapeEventText(c.name)}</span>
-          <button onclick="removeCourseById(${c.id})" style="background:var(--absent-btn); color:white; border:none; width:30px; height:30px; border-radius:50%; font-weight:bold; cursor:pointer;">×</button>
+          <button onclick="removeCourseById(${Number(c.id)})" style="background:var(--absent-btn); color:white; border:none; width:30px; height:30px; border-radius:50%; font-weight:bold; cursor:pointer;">×</button>
         </div>`;
     });
     html += `</div>`;

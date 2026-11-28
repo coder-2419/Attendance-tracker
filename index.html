@@ -61,7 +61,6 @@
           <button type="button" role="tab" id="settingsTab-calendar" aria-controls="settingsPanel" aria-selected="false" tabindex="-1" data-settings-tab="calendar" onclick="openSettingsTab('calendar')">Academic Calendar</button>
           <button type="button" role="tab" id="settingsTab-target" aria-controls="settingsPanel" aria-selected="false" tabindex="-1" data-settings-tab="target" onclick="openSettingsTab('target')">Target Attendance</button>
           <button type="button" role="tab" id="settingsTab-edit" aria-controls="settingsPanel" aria-selected="false" tabindex="-1" data-settings-tab="edit" onclick="openSettingsTab('edit')">Edit Attendance</button>
-          <button type="button" role="tab" id="settingsTab-add" aria-controls="settingsPanel" aria-selected="false" tabindex="-1" data-settings-tab="add" onclick="openSettingsTab('add')">Add Course</button>
           <button type="button" role="tab" id="settingsTab-remove" aria-controls="settingsPanel" aria-selected="false" tabindex="-1" data-settings-tab="remove" onclick="openSettingsTab('remove')">Remove Course</button>
           <button type="button" role="tab" id="settingsTab-reset" aria-controls="settingsPanel" aria-selected="false" tabindex="-1" data-settings-tab="reset" onclick="openSettingsTab('reset')">Reset Timetable</button>
           <button type="button" role="tab" id="settingsTab-events" aria-controls="settingsPanel" aria-selected="false" tabindex="-1" data-settings-tab="events" onclick="openSettingsTab('events')">Events</button>
@@ -93,7 +92,7 @@
       <li onclick="openModal('setupCalendar')">Sync Academic Calendar</li>
       <li onclick="openModal('setTarget')">Set Target Attendance</li>
       <li onclick="openModal('editAttendance')">Edit Attendance</li>
-      <li onclick="openModal('addCourse')">Add Custom Course</li>
+      <li onclick="toggleMenu(); startCreateTimetable();">Create Timetable</li>
       <li onclick="openModal('removeCourse')">Remove Course</li>
       <li onclick="resetToDefaultTimetable()" style="color:var(--status-critical-text);">Reset Default Timetable</li>
     </ul>
@@ -198,6 +197,6 @@
     </button>
   </nav>
 
-  <script src="script.js?v=78"></script>
+  <script src="script.js?v=79"></script>
 </body>
 </html>

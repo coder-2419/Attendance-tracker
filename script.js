@@ -977,6 +977,13 @@ function toggleTimetableEdit() {
   }
 }
 
+function startCreateTimetable() {
+  if (!requireSignedIn()) return;
+  if (currentSelectedDay === 'Sunday') currentSelectedDay = 'Monday';
+  if (currentTab !== 'timetable') switchTab('timetable');
+  if (!isEditingTimetable) toggleTimetableEdit();
+}
+
 function getScheduleForDay(dayName) {
   const schedule = [];
   courses.forEach(c => {
@@ -1733,7 +1740,7 @@ function renderUI() {
   listContainer.innerHTML += `<div class="report-actions"><div class="report-export-actions"><button class="export-csv-btn" onclick="downloadAttendanceCsv()">📊 Export Excel / CSV</button><button class="export-pdf-btn" onclick="printAdvisorReport()">📄 Print Attendance Report PDF</button></div><div class="report-sim-actions"><button class="simulator-launch" onclick="openWhatIfSimulator()">What-If Simulator</button><button class="weekly-planner-btn" onclick="openWeeklyBunkPlanner()">📅 Weekly Planner</button></div></div>`;
   listContainer.innerHTML += renderExamCountdownHtml();
   if (courses.length === 0) { 
-    listContainer.innerHTML += `<section class="empty-courses"><h2>No courses yet</h2><p>Add your courses to start tracking attendance and planning your safe bunk buffer.</p><button class="btn-present" onclick="openModal('addCourse')">Add a course</button></section>`;
+    listContainer.innerHTML += `<section class="empty-courses"><h2>No courses yet</h2><p>Create your weekly timetable to start tracking attendance and planning your safe bunk buffer.</p><button class="btn-present" onclick="startCreateTimetable()">Create Timetable</button></section>`;
     return; 
   }
 
@@ -1965,7 +1972,7 @@ function openSettingsTab(tab) {
     closeSettingsThen(() => openModal('setupCalendar'));
     return;
   }
-  const actionMap = {account:'authModal',help:'userManual',calendar:'setupCalendar',target:'setTarget',edit:'editAttendance',add:'addCourse',remove:'removeCourse'};
+  const actionMap = {account:'authModal',help:'userManual',calendar:'setupCalendar',target:'setTarget',edit:'editAttendance',remove:'removeCourse'};
   if (tab === 'sharing') {
     panel.innerHTML = `
       <section class="settings-tool-section">
@@ -2062,7 +2069,6 @@ const SETTINGS_TAB_ICONS = {
   calendar: '<rect x="3.5" y="5" width="17" height="16" rx="2"/><path d="M7.5 3v4M16.5 3v4M4 9h16M8 13h.01M12 13h.01M16 13h.01M8 17h.01M12 17h.01"/>',
   target: '<circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="5"/><circle cx="12" cy="12" r="1"/>',
   edit: '<path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="17" r="2"/>',
-  add: '<circle cx="12" cy="12" r="9"/><path d="M12 8v8M8 12h8"/>',
   remove: '<circle cx="12" cy="12" r="9"/><path d="M8 12h8"/>',
   reset: '<path d="M4 11a8 8 0 1 1 2.3 5.7M4 5v6h6"/>',
   events: '<path d="M5 4h14v17H5zM8 2v4M16 2v4M5 9h14M8 13h2M14 13h2M8 17h2"/>',

@@ -53,8 +53,4 @@ Use Attendance Tracker on mobile or desktop, switch between light and dark theme
 3. Add or edit your weekly timetable, then set the semester start and end dates.
 4. Mark classes as you go. Check the course cards whenever you want a quick progress view.
 
-  ```sh
-  firebase deploy --only firestore:rules --project attendance-tracker-2fe63
-  ```
-
 Clearing browser storage removes device-local data. Export a report or preserve important information before clearing it.

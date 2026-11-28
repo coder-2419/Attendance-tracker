@@ -59,7 +59,9 @@ const MANUAL_SHOWN_KEY = 'appManualShown_v43';
 const CUSTOM_DEFAULT_SCHEDULE_KEY = 'custom_default_timetable_v43';
 const SEMESTER_KEY = 'attendance_active_semester_v1';
 const SEMESTERS_KEY = 'attendance_semester_archive_v1';
+const STOPPED_DATE_KEY = 'attendance_stopped_date_v1';
 let currentSemester = localStorage.getItem(SEMESTER_KEY) || 'Sem 1';
+let attendanceStoppedDate = localStorage.getItem(STOPPED_DATE_KEY) || null;
 let cloudSaveQueue = Promise.resolve();
 let cloudSyncNoticeTimer = null;
 
@@ -114,6 +116,12 @@ function applyUserDataToApp(data) {
   else localStorage.removeItem(CALENDAR_KEY);
   if (targetPercentage) localStorage.setItem('target_percentage', targetPercentage);
   else localStorage.removeItem('target_percentage');
+
+  const activeArchive = JSON.parse(localStorage.getItem(SEMESTERS_KEY) || '{}');
+  attendanceStoppedDate = activeArchive[currentSemester]?.attendanceStoppedDate || null;
+  if (attendanceStoppedDate) localStorage.setItem(STOPPED_DATE_KEY, attendanceStoppedDate);
+  else localStorage.removeItem(STOPPED_DATE_KEY);
+  updateMarkingToggleButton();
 }
 
 function readDailyMarks() {
@@ -347,7 +355,7 @@ let courses = loadFromDatabase();
 
 function snapshotSemester() {
   const archive = JSON.parse(localStorage.getItem(SEMESTERS_KEY) || '{}');
-  archive[currentSemester] = { courses, dailyMarks: JSON.parse(localStorage.getItem('daily_marks_v41') || '{}'), markedDates, academicCalendar, targetPercentage };
+  archive[currentSemester] = { courses, dailyMarks: JSON.parse(localStorage.getItem('daily_marks_v41') || '{}'), markedDates, academicCalendar, targetPercentage, attendanceStoppedDate };
   localStorage.setItem(SEMESTERS_KEY, JSON.stringify(archive));
 }
 
@@ -358,15 +366,18 @@ async function loadSemester(name) {
   const archive = JSON.parse(localStorage.getItem(SEMESTERS_KEY) || '{}');
   currentSemester = name;
   localStorage.setItem(SEMESTER_KEY, name);
-  const data = archive[name] || { courses: [], dailyMarks: {}, markedDates: [], academicCalendar: null, targetPercentage: null };
+  const data = archive[name] || { courses: [], dailyMarks: {}, markedDates: [], academicCalendar: null, targetPercentage: null, attendanceStoppedDate: null };
   courses = data.courses || [];
   markedDates = data.markedDates || [];
   academicCalendar = data.academicCalendar || null;
   targetPercentage = data.targetPercentage || null;
+  attendanceStoppedDate = data.attendanceStoppedDate || null;
   localStorage.setItem(DB_KEY, JSON.stringify(courses));
   localStorage.setItem('daily_marks_v41', JSON.stringify(data.dailyMarks || {}));
   localStorage.setItem(MARKED_DATES_KEY, JSON.stringify(markedDates));
   if (academicCalendar) localStorage.setItem(CALENDAR_KEY, JSON.stringify(academicCalendar)); else localStorage.removeItem(CALENDAR_KEY);
+  if (attendanceStoppedDate) localStorage.setItem(STOPPED_DATE_KEY, attendanceStoppedDate); else localStorage.removeItem(STOPPED_DATE_KEY);
+  updateMarkingToggleButton();
   saveToDatabase();
   renderUI();
   openSettingsTab('semesters');
@@ -950,6 +961,42 @@ function updateHolidayButton() {
   }
 }
 
+function isAttendanceMarkingStopped(dateStr = getTodayDateString()) {
+  return Boolean(attendanceStoppedDate && dateStr >= attendanceStoppedDate);
+}
+
+function updateMarkingToggleButton() {
+  const btn = document.getElementById('toggleMarkingBtn');
+  if (!btn) return;
+  if (attendanceStoppedDate) {
+    btn.classList.add('stopped');
+    btn.textContent = 'Start Marking Attendance';
+    btn.setAttribute('aria-pressed', 'true');
+  } else {
+    btn.classList.remove('stopped');
+    btn.textContent = 'Stop Marking Attendance';
+    btn.setAttribute('aria-pressed', 'false');
+  }
+}
+
+async function toggleSemesterAttendanceMarking() {
+  if (attendanceStoppedDate) {
+    if (!(await confirmDataChange(`Start marking attendance again for ${currentSemester}`, true))) return;
+    attendanceStoppedDate = null;
+    localStorage.removeItem(STOPPED_DATE_KEY);
+    addHistory(`Started marking attendance (${currentSemester})`);
+  } else {
+    const todayStr = getTodayDateString();
+    if (!(await confirmDataChange(`Stop marking attendance from ${todayStr} for ${currentSemester}`, true))) return;
+    attendanceStoppedDate = todayStr;
+    localStorage.setItem(STOPPED_DATE_KEY, todayStr);
+    addHistory(`Stopped marking attendance from ${todayStr} (${currentSemester})`);
+  }
+  updateMarkingToggleButton();
+  saveToDatabase();
+  renderUI();
+}
+
 function getCalculatedAttendance() {
   let calc = {};
   courses.forEach(c => calc[c.id] = { p: 0, a: 0 });
@@ -983,7 +1030,7 @@ function getCalculatedAttendance() {
       const isFullDayMarked = markedDates.includes(dateStr);
       const isToday = (dateStr === todayStr);
 
-      if (!isHoliday) {
+      if (!isHoliday && !isAttendanceMarkingStopped(dateStr)) {
         courses.forEach(course => {
           if (course.schedule && course.schedule[dayName]) {
             course.schedule[dayName].forEach(slot => {
@@ -1045,6 +1092,9 @@ function getBunkStatus(present, absent) {
 
 function toggleSlotAttendance(courseId, slotStart, clickedStatus) {
   const todayStr = getTodayDateString();
+  if (isAttendanceMarkingStopped(todayStr)) {
+    return alert("Attendance marking is stopped for this semester. Tap 'Start Marking Attendance' to resume.");
+  }
   const slotKey = `${todayStr}_${courseId}_${slotStart}`;
   let dailyMarks = JSON.parse(localStorage.getItem('daily_marks_v41')) || {};
   const currentStatus = dailyMarks[slotKey];
@@ -1074,7 +1124,7 @@ function finalizeMissedClasses() {
   const todayName = getTodayString();
   const now = new Date();
   const nowStr = `${now.getHours().toString().padStart(2, '0')}:${now.getMinutes().toString().padStart(2, '0')}`;
-  if (todayName === 'Sunday' || isTodayHoliday()) return;
+  if (todayName === 'Sunday' || isTodayHoliday() || isAttendanceMarkingStopped(todayStr)) return;
 
   const dailyMarks = JSON.parse(localStorage.getItem('daily_marks_v41')) || {};
   if (markedDates.includes(todayStr)) {
@@ -1143,6 +1193,9 @@ function markAllClassesPresent() {
   const todayName = getTodayString();
   if (currentSelectedDay !== todayName || todayName === 'Sunday' || isTodayHoliday()) return;
   const todayStr = getTodayDateString();
+  if (isAttendanceMarkingStopped(todayStr)) {
+    return alert("Attendance marking is stopped for this semester. Tap 'Start Marking Attendance' to resume.");
+  }
   const scheduledClasses = courses.flatMap(course =>
     (course.schedule && course.schedule[todayName] || []).map(slot => ({ course, slot }))
   );
@@ -1352,7 +1405,10 @@ function renderUI() {
         } else {
           todaysClasses.sort((a, b) => a.start.localeCompare(b.start));
           let html = '';
-          if (isToday) {
+          const markingStoppedToday = isToday && isAttendanceMarkingStopped(getTodayDateString());
+          if (markingStoppedToday) {
+            html += `<div class="marking-paused-banner">⏸️ Attendance marking stopped from ${escapeEventText(attendanceStoppedDate)} for ${escapeEventText(currentSemester)}. Tap <strong>Start Marking Attendance</strong> to resume.</div>`;
+          } else if (isToday) {
             const dailyMarks = JSON.parse(localStorage.getItem('daily_marks_v41')) || {};
             const presentCount = todaysClasses.filter(cls => dailyMarks[`${getTodayDateString()}_${cls.id}_${cls.start}`] === 'present').length;
             const allClassesPresent = presentCount === todaysClasses.length;
@@ -1364,7 +1420,7 @@ function renderUI() {
             let indicator = '';
             let inlineActions = '';
 
-            if (isToday) { 
+            if (isToday && !markingStoppedToday) { 
               if (currentTime >= cls.start && currentTime <= cls.end) {
                 status = 'active'; 
                 indicator = '<span class="live-dot-small"></span>';
@@ -1528,6 +1584,9 @@ function printAdvisorReport() {
 }
 
 function markAttendance(id, status) {
+  if (isAttendanceMarkingStopped()) {
+    return alert("Attendance marking is stopped for this semester. Tap 'Start Marking Attendance' to resume.");
+  }
   const course = courses.find(c => c.id === id);
   if (!course) return;
   if (status === 'present') course.present = (course.present || 0) + 1;
@@ -2004,6 +2063,9 @@ async function toggleFullDayPresent(dateString) {
   if (dateString > todayStr) {
     alert("You cannot mark attendance for future dates."); return;
   }
+  if (isAttendanceMarkingStopped(dateString)) {
+    alert("Attendance marking is stopped from " + attendanceStoppedDate + " for this semester. Tap 'Start Marking Attendance' to resume."); return;
+  }
 
   const isAlreadyMarked = markedDates.includes(dateString);
   if (isAlreadyMarked) {
@@ -2428,6 +2490,7 @@ async function logoutUser() {
 // ==========================================
 startLiveClock(); 
 updateHolidayButton(); 
+updateMarkingToggleButton();
 renderUI(); 
 let dashboardResizeTimer;
 window.addEventListener('resize', () => {

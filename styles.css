@@ -440,10 +440,15 @@ body.dark-mode .btn-google-oauth:hover { background-color: var(--card-bg-elevate
 }
 
 .timetable-container { width: 100%; margin-bottom: 25px; }
-.schedule-header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 15px; }
+.schedule-header { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px; margin-bottom: 15px; }
 .schedule-header h3 { font-size: 0.95rem; color: var(--text-sub); text-transform: uppercase; font-weight: 800; letter-spacing: 0.5px; }
 .holiday-btn { background: var(--border-color); color: var(--text-main); border: none; padding: 6px 14px; border-radius: 20px; font-size: 0.75rem; font-weight: 800; cursor: pointer; transition: all 0.3s; }
 .holiday-btn.active { background: var(--absent-btn); color: white; }
+.marking-toggle-btn { background: var(--status-critical-bg); color: var(--status-critical-text); border: 1px solid color-mix(in srgb, var(--status-critical-text) 25%, transparent); }
+.marking-toggle-btn:hover { filter: brightness(0.96); }
+.marking-toggle-btn.stopped { background: var(--present-btn); color: #ffffff; border-color: transparent; }
+.marking-toggle-btn.stopped:hover { background: var(--present-btn-hover); filter: none; }
+.marking-paused-banner { background: var(--status-warning-bg); color: var(--status-warning-text); border: 1px solid color-mix(in srgb, var(--status-warning-text) 35%, transparent); border-radius: 12px; padding: 12px 14px; font-size: 0.88rem; font-weight: 700; line-height: 1.45; }
 
 .holiday-banner { background: #fdf5f5; border: 2px dashed var(--absent-btn); border-radius: 14px; padding: 25px 20px; text-align: center; width: 100%; }
 body.dark-mode .holiday-banner { background: rgba(239, 68, 68, 0.12); border-color: rgba(239, 68, 68, 0.45); color: #fca5a5; }

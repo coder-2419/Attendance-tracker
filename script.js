@@ -60,10 +60,42 @@ const CUSTOM_DEFAULT_SCHEDULE_KEY = 'custom_default_timetable_v43';
 const SEMESTER_KEY = 'attendance_active_semester_v1';
 const SEMESTERS_KEY = 'attendance_semester_archive_v1';
 const STOPPED_DATE_KEY = 'attendance_stopped_date_v1';
+const NOTES_KEY = 'attendance_class_notes_v1';
+const NOTIF_PREFS_KEY = 'attendance_notif_prefs_v1';
+const NOTIF_SENT_KEY = 'attendance_notif_sent_v1';
 let currentSemester = localStorage.getItem(SEMESTER_KEY) || 'Sem 1';
 let attendanceStoppedDate = localStorage.getItem(STOPPED_DATE_KEY) || null;
 let cloudSaveQueue = Promise.resolve();
 let cloudSyncNoticeTimer = null;
+
+function readClassNotes() {
+  try { return JSON.parse(localStorage.getItem(NOTES_KEY) || '{}') || {}; }
+  catch { return {}; }
+}
+let classNotes = readClassNotes();
+
+function readNotificationPrefs() {
+  try {
+    const parsed = JSON.parse(localStorage.getItem(NOTIF_PREFS_KEY) || '{}');
+    return {
+      preClass: Boolean(parsed?.preClass),
+      endOfDay: Boolean(parsed?.endOfDay),
+      lowAttendance: Boolean(parsed?.lowAttendance)
+    };
+  } catch {
+    return { preClass: false, endOfDay: false, lowAttendance: false };
+  }
+}
+let notificationPrefs = readNotificationPrefs();
+let swRegistration = null;
+
+if ('serviceWorker' in navigator && location.protocol.startsWith('http')) {
+  window.addEventListener('load', () => {
+    navigator.serviceWorker.register('./sw.js').then(reg => {
+      swRegistration = reg;
+    }).catch(() => {});
+  });
+}
 
 function pendingSyncKey(uid) {
   return `attendance_pending_sync_v1_${uid}`;
@@ -118,9 +150,12 @@ function applyUserDataToApp(data) {
   else localStorage.removeItem('target_percentage');
 
   const activeArchive = JSON.parse(localStorage.getItem(SEMESTERS_KEY) || '{}');
-  attendanceStoppedDate = activeArchive[currentSemester]?.attendanceStoppedDate || null;
+  const activeSemEntry = activeArchive[currentSemester] || {};
+  attendanceStoppedDate = activeSemEntry.attendanceStoppedDate || null;
   if (attendanceStoppedDate) localStorage.setItem(STOPPED_DATE_KEY, attendanceStoppedDate);
   else localStorage.removeItem(STOPPED_DATE_KEY);
+  classNotes = (activeSemEntry.classNotes && typeof activeSemEntry.classNotes === 'object') ? activeSemEntry.classNotes : {};
+  localStorage.setItem(NOTES_KEY, JSON.stringify(classNotes));
   updateMarkingToggleButton();
 }
 
@@ -355,7 +390,7 @@ let courses = loadFromDatabase();
 
 function snapshotSemester() {
   const archive = JSON.parse(localStorage.getItem(SEMESTERS_KEY) || '{}');
-  archive[currentSemester] = { courses, dailyMarks: JSON.parse(localStorage.getItem('daily_marks_v41') || '{}'), markedDates, academicCalendar, targetPercentage, attendanceStoppedDate };
+  archive[currentSemester] = { courses, dailyMarks: JSON.parse(localStorage.getItem('daily_marks_v41') || '{}'), markedDates, academicCalendar, targetPercentage, attendanceStoppedDate, classNotes };
   localStorage.setItem(SEMESTERS_KEY, JSON.stringify(archive));
 }
 
@@ -366,16 +401,19 @@ async function loadSemester(name) {
   const archive = JSON.parse(localStorage.getItem(SEMESTERS_KEY) || '{}');
   currentSemester = name;
   localStorage.setItem(SEMESTER_KEY, name);
-  const data = archive[name] || { courses: [], dailyMarks: {}, markedDates: [], academicCalendar: null, targetPercentage: null, attendanceStoppedDate: null };
+  const data = archive[name] || { courses: [], dailyMarks: {}, markedDates: [], academicCalendar: null, targetPercentage: null, attendanceStoppedDate: null, classNotes: {} };
   courses = data.courses || [];
   markedDates = data.markedDates || [];
   academicCalendar = data.academicCalendar || null;
   targetPercentage = data.targetPercentage || null;
   attendanceStoppedDate = data.attendanceStoppedDate || null;
+  classNotes = (data.classNotes && typeof data.classNotes === 'object') ? data.classNotes : {};
   localStorage.setItem(DB_KEY, JSON.stringify(courses));
   localStorage.setItem('daily_marks_v41', JSON.stringify(data.dailyMarks || {}));
   localStorage.setItem(MARKED_DATES_KEY, JSON.stringify(markedDates));
+  localStorage.setItem(NOTES_KEY, JSON.stringify(classNotes));
   if (academicCalendar) localStorage.setItem(CALENDAR_KEY, JSON.stringify(academicCalendar)); else localStorage.removeItem(CALENDAR_KEY);
+  if (targetPercentage) localStorage.setItem('target_percentage', targetPercentage); else localStorage.removeItem('target_percentage');
   if (attendanceStoppedDate) localStorage.setItem(STOPPED_DATE_KEY, attendanceStoppedDate); else localStorage.removeItem(STOPPED_DATE_KEY);
   updateMarkingToggleButton();
   saveToDatabase();
@@ -480,7 +518,7 @@ if (auth) {
     if (user) {
       currentUser = user;
       setAppLocked(true);
-      if (authMenuItem) authMenuItem.textContent = `👤 ${user.displayName || user.email.split('@')[0]}`;
+      if (authMenuItem) authMenuItem.textContent = `👤 ${user.displayName || (user.email ? user.email.split('@')[0] : 'Account')}`;
       await loadUserDataFromFirestore(user.uid);
       listenToUserDocRealtime(user.uid);
       setAppLocked(false);
@@ -819,14 +857,14 @@ function getScheduleForDay(dayName) {
   const schedule = [];
   courses.forEach(c => {
     (c.schedule && c.schedule[dayName] || []).forEach(slot => {
-      schedule.push({ start: slot.start, end: slot.end, code: c.code, name: c.name, id: c.id });
+      schedule.push({ start: slot.start, end: slot.end, room: slot.room || '', professor: slot.professor || '', code: c.code, name: c.name, id: c.id });
     });
   });
   return schedule.sort((a,b) => a.start.localeCompare(b.start));
 }
 
 function addInlinePeriod() {
-  inlineEditSchedule.push({ start: '', end: '', code: '', name: '' });
+  inlineEditSchedule.push({ start: '', end: '', room: '', professor: '', code: '', name: '' });
   renderUI();
 }
 
@@ -856,7 +894,10 @@ function saveInlineTimetable(setAsDefault) {
       }
       if (!course.schedule) course.schedule = {};
       if (!course.schedule[day]) course.schedule[day] = [];
-      course.schedule[day].push({ start: p.start, end: p.end });
+      const slotEntry = { start: p.start, end: p.end };
+      if (p.room && p.room.trim()) slotEntry.room = p.room.trim();
+      if (p.professor && p.professor.trim()) slotEntry.professor = p.professor.trim();
+      course.schedule[day].push(slotEntry);
   });
   });
 
@@ -1258,7 +1299,7 @@ function renderEvents() {
     <div class="event-filters">
       <select aria-label="Filter by status" onchange="eventStatusFilter=this.value;renderEvents()"><option ${eventStatusFilter==='All'?'selected':''}>All</option><option ${eventStatusFilter==='Upcoming'?'selected':''}>Upcoming</option><option ${eventStatusFilter==='Past'?'selected':''}>Past</option></select>
       <select aria-label="Filter by category" onchange="eventCategoryFilter=this.value;renderEvents()"><option ${eventCategoryFilter==='All'?'selected':''}>All</option>${['Exam','Assignment','Fest','Holiday','Personal','Club'].map(c=>`<option ${eventCategoryFilter===c?'selected':''}>${c}</option>`).join('')}</select>
-      <select aria-label="Sort events" onchange="eventSortOrder=this.value"><option value="asc" ${eventSortOrder==='asc'?'selected':''}>Date Ascending</option><option value="desc" ${eventSortOrder==='desc'?'selected':''}>Date Descending</option></select>
+      <select aria-label="Sort events" onchange="eventSortOrder=this.value;renderEvents()"><option value="asc" ${eventSortOrder==='asc'?'selected':''}>Date Ascending</option><option value="desc" ${eventSortOrder==='desc'?'selected':''}>Date Descending</option></select>
     </div>
     <div class="event-list">${visible.length ? visible.map(item=>`<article class="event-row"><span><b>${escapeEventText(item.title)}</b><br>${escapeEventText(item.date)} · ${escapeEventText(item.category)}</span><button type="button" aria-label="Remove ${escapeEventAttribute(item.title)}" onclick="deleteEvent('${escapeEventAttribute(item.id)}')">Remove</button></article>`).join('') : '<p>No events match these filters.</p>'}</div>`;
   const carousel = document.querySelector('.event-carousel');
@@ -1370,7 +1411,11 @@ function renderUI() {
                  <button type="button" class="time-picker-btn" onclick="openClockPicker(${idx}, 'end')">🕒 ${format12Hour(p.end) || 'End'}</button>
                  <button onclick="removeInlinePeriod(${idx})" style="background:var(--absent-btn); color:white; border:none; border-radius:8px; padding:12px 16px; font-weight:bold; cursor:pointer;">×</button>
               </div>
-      <input type="text" class="modal-input" style="margin:0; padding:12px; font-size: 0.95rem; font-weight:700;" value="${escapeEventAttribute(p.name)}" placeholder="Full Course Name" oninput="updateInlinePeriod(${idx}, 'name', this.value)">
+              <input type="text" class="modal-input" style="margin:0; padding:12px; font-size: 0.95rem; font-weight:700;" value="${escapeEventAttribute(p.name)}" placeholder="Full Course Name" oninput="updateInlinePeriod(${idx}, 'name', this.value)">
+              <div class="timeline-edit-meta">
+                <input type="text" class="modal-input" style="margin:0; padding:10px 12px; font-size:0.85rem;" value="${escapeEventAttribute(p.room || '')}" placeholder="Room (e.g. Room 302)" oninput="updateInlinePeriod(${idx}, 'room', this.value)">
+                <input type="text" class="modal-input" style="margin:0; padding:10px 12px; font-size:0.85rem;" value="${escapeEventAttribute(p.professor || '')}" placeholder="Professor (e.g. Prof. Sharma)" oninput="updateInlinePeriod(${idx}, 'professor', this.value)">
+              </div>
           </div>`;
       });
       editHtml += `<button onclick="addInlinePeriod()" style="padding:15px; background:var(--bg-color); color:#3498db; border:2px dashed #3498db; border-radius:12px; cursor:pointer; font-weight:800; font-size:1rem;">+ Add Class to ${currentSelectedDay}</button>`;
@@ -1395,7 +1440,7 @@ function renderUI() {
         courses.forEach(c => { 
           if (c.schedule && c.schedule[currentSelectedDay]) {
             c.schedule[currentSelectedDay].forEach(slot => { 
-              todaysClasses.push({ name: c.name, start: slot.start, end: slot.end, id: c.id }); 
+              todaysClasses.push({ name: c.name, start: slot.start, end: slot.end, room: slot.room || '', professor: slot.professor || '', id: c.id }); 
             });
           }
         });
@@ -1405,12 +1450,13 @@ function renderUI() {
         } else {
           todaysClasses.sort((a, b) => a.start.localeCompare(b.start));
           let html = '';
-          const markingStoppedToday = isToday && isAttendanceMarkingStopped(getTodayDateString());
+          const todayStr = getTodayDateString();
+          const markingStoppedToday = isToday && isAttendanceMarkingStopped(todayStr);
           if (markingStoppedToday) {
             html += `<div class="marking-paused-banner">⏸️ Attendance marking stopped from ${escapeEventText(attendanceStoppedDate)} for ${escapeEventText(currentSemester)}. Tap <strong>Start Marking Attendance</strong> to resume.</div>`;
           } else if (isToday) {
             const dailyMarks = JSON.parse(localStorage.getItem('daily_marks_v41')) || {};
-            const presentCount = todaysClasses.filter(cls => dailyMarks[`${getTodayDateString()}_${cls.id}_${cls.start}`] === 'present').length;
+            const presentCount = todaysClasses.filter(cls => dailyMarks[`${todayStr}_${cls.id}_${cls.start}`] === 'present').length;
             const allClassesPresent = presentCount === todaysClasses.length;
             html += `<div class="timetable-bulk-action"><span>${presentCount} of ${todaysClasses.length} classes marked present</span><button type="button" onclick="markAllClassesPresent()" ${allClassesPresent ? 'disabled' : ''}>${allClassesPresent ? 'All present ✓' : '✓ Mark all present'}</button></div>`;
           }
@@ -1419,6 +1465,19 @@ function renderUI() {
             let status = '';
             let indicator = '';
             let inlineActions = '';
+            let noteHtml = '';
+            const safeCourseId = Number(cls.id);
+            const safeSlotStart = escapeEventAttribute(cls.start);
+            const metaText = [cls.room, cls.professor].filter(Boolean).join(' · ');
+            const metaHtml = metaText ? `<div class="timeline-meta">${escapeEventText(metaText)}</div>` : '';
+
+            if (isToday) {
+              let slotKey = `${todayStr}_${cls.id}_${cls.start}`;
+              let existingNote = classNotes[slotKey] || '';
+              if (existingNote || !markingStoppedToday) {
+                noteHtml = `<div class="timeline-note-row">${existingNote ? `<div class="timeline-note-box">📝 ${escapeEventText(existingNote)}</div>` : ''}<button type="button" class="btn-slot-note" data-course-id="${safeCourseId}" data-slot-start="${safeSlotStart}" onclick="editSlotNote(Number(this.dataset.courseId), this.dataset.slotStart)">${existingNote ? '✏️ Edit note' : '📝 Note'}</button></div>`;
+              }
+            }
 
             if (isToday && !markingStoppedToday) { 
               if (currentTime >= cls.start && currentTime <= cls.end) {
@@ -1430,20 +1489,18 @@ function renderUI() {
                 status = 'upcoming';
               }
               
-              let slotKey = `${getTodayDateString()}_${cls.id}_${cls.start}`;
+              let slotKey = `${todayStr}_${cls.id}_${cls.start}`;
               let dailyMarks = JSON.parse(localStorage.getItem('daily_marks_v41')) || {};
               let mark = dailyMarks[slotKey];
               let presActive = mark === 'present' ? 'selected' : '';
               let absActive = mark === 'absent' ? 'selected' : '';
               let cancelActive = mark === 'cancelled' ? 'selected' : '';
               
-              const safeCourseId = Number(cls.id);
-              const safeSlotStart = escapeEventAttribute(cls.start);
               inlineActions = `
               <div class="timeline-actions">
-                 <button class="btn-card-action btn-present-slot ${presActive}" aria-pressed="${mark === 'present'}" onclick="toggleSlotAttendance(${safeCourseId}, '${safeSlotStart}', 'present')">Present</button>
-                 <button class="btn-card-action btn-absent-slot ${absActive}" aria-pressed="${mark === 'absent'}" onclick="toggleSlotAttendance(${safeCourseId}, '${safeSlotStart}', 'absent')">Absent</button>
-                 <button class="btn-card-action btn-cancel-slot ${cancelActive}" aria-pressed="${mark === 'cancelled'}" onclick="toggleSlotAttendance(${safeCourseId}, '${safeSlotStart}', 'cancelled')">${mark === 'cancelled' ? 'Cancelled · undo' : 'Cancelled'}</button>
+                 <button class="btn-card-action btn-present-slot ${presActive}" aria-pressed="${mark === 'present'}" data-course-id="${safeCourseId}" data-slot-start="${safeSlotStart}" data-status="present" onclick="toggleSlotAttendance(Number(this.dataset.courseId), this.dataset.slotStart, this.dataset.status)">Present</button>
+                 <button class="btn-card-action btn-absent-slot ${absActive}" aria-pressed="${mark === 'absent'}" data-course-id="${safeCourseId}" data-slot-start="${safeSlotStart}" data-status="absent" onclick="toggleSlotAttendance(Number(this.dataset.courseId), this.dataset.slotStart, this.dataset.status)">Absent</button>
+                 <button class="btn-card-action btn-cancel-slot ${cancelActive}" aria-pressed="${mark === 'cancelled'}" data-course-id="${safeCourseId}" data-slot-start="${safeSlotStart}" data-status="cancelled" onclick="toggleSlotAttendance(Number(this.dataset.courseId), this.dataset.slotStart, this.dataset.status)">${mark === 'cancelled' ? 'Cancelled · undo' : 'Cancelled'}</button>
               </div>`;
             }
 
@@ -1452,7 +1509,9 @@ function renderUI() {
                 <div>
                   <div class="timeline-time">${indicator}${format12Hour(cls.start)} - ${format12Hour(cls.end)}</div>
                   <div class="timeline-course">${escapeEventText(cls.name)}</div>
+                  ${metaHtml}
                 </div>
+                ${noteHtml}
                 ${inlineActions}
               </div>`;
           });
@@ -1462,9 +1521,10 @@ function renderUI() {
   }
 
   const listContainer = document.getElementById('courseList');
-  listContainer.innerHTML = `<div class="report-actions"><div class="report-export-actions"><button class="export-csv-btn" onclick="downloadAttendanceCsv()">📊 Export Excel / CSV</button><button class="export-pdf-btn" onclick="printAdvisorReport()">📄 Print Attendance Report PDF</button></div><button class="simulator-launch" onclick="openWhatIfSimulator()">What-If Simulator</button></div>`;
+  listContainer.innerHTML = `<div class="report-actions"><div class="report-export-actions"><button class="export-csv-btn" onclick="downloadAttendanceCsv()">📊 Export Excel / CSV</button><button class="export-pdf-btn" onclick="printAdvisorReport()">📄 Print Attendance Report PDF</button></div><div class="report-sim-actions"><button class="simulator-launch" onclick="openWhatIfSimulator()">What-If Simulator</button><button class="weekly-planner-btn" onclick="openWeeklyBunkPlanner()">📅 Weekly Planner</button></div></div>`;
+  listContainer.innerHTML += renderExamCountdownHtml();
   if (courses.length === 0) { 
-    listContainer.innerHTML = `<section class="empty-courses"><h2>No courses yet</h2><p>Add your courses to start tracking attendance and planning your safe bunk buffer.</p><button class="btn-present" onclick="openModal('addCourse')">Add a course</button></section>`;
+    listContainer.innerHTML += `<section class="empty-courses"><h2>No courses yet</h2><p>Add your courses to start tracking attendance and planning your safe bunk buffer.</p><button class="btn-present" onclick="openModal('addCourse')">Add a course</button></section>`;
     return; 
   }
 
@@ -1477,7 +1537,7 @@ function renderUI() {
   }, { present: 0, absent: 0 });
   const summaryTotal = summary.present + summary.absent;
   const overallPercentage = summaryTotal ? Math.round(summary.present / summaryTotal * 100) : 0;
-  listContainer.innerHTML += `<section class="attendance-overview" aria-label="Overall attendance summary"><div><span class="overview-label">Overall attendance</span><strong class="overview-value">${overallPercentage}<span>%</span></strong></div><div class="overview-stat"><span>Classes attended</span><strong>${summary.present}<small> / ${summaryTotal}</small></strong></div><div class="overview-stat"><span>Target</span><strong>${targetPercentage ? `${targetPercentage}%` : 'Not set'}</strong></div></section><h2 class="course-list-title">Course attendance</h2>`;
+  listContainer.innerHTML += `<section class="attendance-overview" aria-label="Overall attendance summary"><div><span class="overview-label">Overall attendance</span><strong class="overview-value">${overallPercentage}<span>%</span></strong></div><div class="overview-stat"><span>Classes attended</span><strong>${summary.present}<small> / ${summaryTotal}</small></strong></div><div class="overview-stat"><span>Target</span><strong>${targetPercentage ? `${targetPercentage}%` : 'Not set'}</strong></div></section>${renderAnalyticsHeatmapHtml()}<h2 class="course-list-title">Course attendance</h2>`;
 
   courses.forEach(course => {
     const totalPresent = Math.max(0, (baseStats[course.id]?.p || 0) + (course.present || 0));
@@ -1487,6 +1547,10 @@ function renderUI() {
     const percentage = total === 0 ? 0 : Math.round((totalPresent / total) * 100);
     const dashOffset = (2 * Math.PI * 34) - ((percentage / 100) * (2 * Math.PI * 34));
     const safeCourseId = Number(course.id);
+    const courseNoteCount = getCourseNotes(course.id).length;
+    const notesChipHtml = courseNoteCount > 0
+      ? `<button type="button" class="course-notes-chip" onclick="event.stopPropagation(); openCourseNotesModal(${safeCourseId})">📝 ${courseNoteCount} class note${courseNoteCount === 1 ? '' : 's'}</button>`
+      : '';
     let actionHTML = holidayMode 
       ? `<div class="action-bar" id="action-${safeCourseId}"><span style="font-weight: 800; color: var(--absent-btn);">HOLIDAY</span></div>` 
       : `<div class="action-bar" id="action-${safeCourseId}"><button class="btn-present" onclick="markAttendance(${safeCourseId}, 'present')">PRESENT</button><button class="btn-absent" onclick="markAttendance(${safeCourseId}, 'absent')">ABSENT</button></div>`;
@@ -1505,6 +1569,7 @@ function renderUI() {
             <h2>${escapeEventText(course.name)}</h2>
             <p>Total Classes: ${total}</p>
             ${getBunkStatus(totalPresent, totalAbsent)}
+            ${notesChipHtml}
           </div>
         </div>
         ${actionHTML}
@@ -1736,6 +1801,40 @@ function openSettingsTab(tab) {
       </section>`;
     return;
   }
+  if (tab === 'notifications') {
+    const perm = ('Notification' in window) ? Notification.permission : 'unsupported';
+    const permLabel = perm === 'granted' ? 'Enabled' : perm === 'denied' ? 'Blocked in browser' : perm === 'default' ? 'Not enabled yet' : 'Not supported';
+    panel.innerHTML = `
+      <section class="settings-tool-section">
+        <h3>Smart Reminders &amp; Alerts</h3>
+        <p>Get notified 10 minutes before classes start, before unmarked days finalize, and if attendance drops below your target.</p>
+        <div class="settings-tool-block">
+          <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px;">
+            <div>
+              <h4>Browser Notifications</h4>
+              <span class="notif-status-pill">Status: ${escapeEventText(permLabel)}</span>
+            </div>
+            <div style="display:flex; gap:8px; flex-wrap:wrap;">
+              ${perm !== 'granted' && perm !== 'unsupported' ? `<button type="button" class="btn-present" onclick="requestNotificationPermission()">Enable Notifications</button>` : ''}
+              ${perm === 'granted' ? `<button type="button" class="weekly-planner-btn" onclick="sendTestNotification()">Send Test Alert</button>` : ''}
+            </div>
+          </div>
+          <label class="notif-toggle-row">
+            <span><strong>Pre-class reminder</strong><br><small style="color:var(--text-sub);">10 minutes before each scheduled class</small></span>
+            <input type="checkbox" ${notificationPrefs.preClass ? 'checked' : ''} onchange="updateNotificationPref('preClass', this.checked)">
+          </label>
+          <label class="notif-toggle-row">
+            <span><strong>End-of-day reminder</strong><br><small style="color:var(--text-sub);">Remind if today still has unmarked classes after 5:00 PM</small></span>
+            <input type="checkbox" ${notificationPrefs.endOfDay ? 'checked' : ''} onchange="updateNotificationPref('endOfDay', this.checked)">
+          </label>
+          <label class="notif-toggle-row">
+            <span><strong>Low-attendance alert</strong><br><small style="color:var(--text-sub);">Daily warning when any course falls below target %</small></span>
+            <input type="checkbox" ${notificationPrefs.lowAttendance ? 'checked' : ''} onchange="updateNotificationPref('lowAttendance', this.checked)">
+          </label>
+        </div>
+      </section>`;
+    return;
+  }
   if (tab === 'events') {
     panel.innerHTML = '<h3>Events</h3><p>Open the Events tab to add and manage exams, assignments, fests, holidays, and personal events.</p><button class="btn-present" onclick="toggleSettings(false);switchTab(\'events\')">Open Events</button>';
     return;
@@ -1778,7 +1877,8 @@ const SETTINGS_TAB_ICONS = {
   reset: '<path d="M4 11a8 8 0 1 1 2.3 5.7M4 5v6h6"/>',
   events: '<path d="M5 4h14v17H5zM8 2v4M16 2v4M5 9h14M8 13h2M14 13h2M8 17h2"/>',
   semesters: '<path d="M4 5.5c3-1.5 5.7-1.2 8 1v14c-2.3-2.2-5-2.5-8-1zM20 5.5c-3-1.5-5.7-1.2-8 1v14c2.3-2.2 5-2.5 8-1z"/>',
-  sharing: '<circle cx="18" cy="5" r="2.5"/><circle cx="6" cy="12" r="2.5"/><circle cx="18" cy="19" r="2.5"/><path d="m8.3 10.8 7.4-4.6M8.3 13.2l7.4 4.6"/>'
+  sharing: '<circle cx="18" cy="5" r="2.5"/><circle cx="6" cy="12" r="2.5"/><circle cx="18" cy="19" r="2.5"/><path d="m8.3 10.8 7.4-4.6M8.3 13.2l7.4 4.6"/>',
+  notifications: '<path d="M18 8a6 6 0 1 0-12 0c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.7 21a2 2 0 0 1-3.4 0"/>'
 };
 document.querySelectorAll('#settingsTabs [role="tab"]').forEach(button => {
   const icon = SETTINGS_TAB_ICONS[button.dataset.settingsTab];
@@ -2306,6 +2406,10 @@ function openModal(type) {
             <input type="time" id="newCourseStart" class="modal-input" />
             <input type="time" id="newCourseEnd" class="modal-input" />
         </div>
+        <div class="timeline-edit-meta" style="margin-bottom:14px;">
+          <input type="text" id="newCourseRoom" class="modal-input" style="margin-bottom:0;" placeholder="Room (Optional)" />
+          <input type="text" id="newCourseProfessor" class="modal-input" style="margin-bottom:0;" placeholder="Professor (Optional)" />
+        </div>
         <button class="btn-present" style="width:100%; padding:12px;" onclick="handleAddCourse()">Add Course</button>
       </div>`;
   } else if (type === 'editAttendance') {
@@ -2389,10 +2493,17 @@ async function handleAddCourse() {
   const day = document.getElementById('newCourseDay').value;
   const start = document.getElementById('newCourseStart').value;
   const end = document.getElementById('newCourseEnd').value;
+  const room = document.getElementById('newCourseRoom')?.value.trim() || '';
+  const professor = document.getElementById('newCourseProfessor')?.value.trim() || '';
   if (!name) return alert("Please enter a course name.");
   if (!(await confirmDataChange(`Add the course “${name}”`, true))) return;
   let schedule = {};
-  if (start && end) schedule[day] = [{ start: start, end: end }];
+  if (start && end) {
+    const slot = { start: start, end: end };
+    if (room) slot.room = room;
+    if (professor) slot.professor = professor;
+    schedule[day] = [slot];
+  }
   courses.push({ id: Date.now(), name: name, code: code || 'CUSTOM', present: 0, absent: 0, schedule: schedule });
   addHistory(`Added Course: ${name}`); 
   saveToDatabase(); 
@@ -2486,12 +2597,541 @@ async function logoutUser() {
 }
 
 // ==========================================
-// 11. APP INITIALIZATION & STARTUP
+// 11. NOTES, COUNTDOWN, HEATMAP, PLANNER, SCAN & NOTIFICATIONS
+// ==========================================
+let activeSlotNoteKey = '';
+
+function editSlotNote(courseId, slotStart) {
+  if (!requireSignedIn()) return;
+  const courseName = courses.find(c => String(c.id) === String(courseId))?.name || 'Course';
+  const dateStr = getTodayDateString();
+  const slotKey = `${dateStr}_${courseId}_${slotStart}`;
+  activeSlotNoteKey = slotKey;
+  const current = classNotes[slotKey] || '';
+  const modalOverlay = document.getElementById('modalOverlay');
+  const modalContent = document.getElementById('modalContent');
+  modalContent.className = 'modal-content';
+  modalContent.innerHTML = `
+    <button class="close-btn" onclick="forceCloseModal()">×</button>
+    <h2>Class Note</h2>
+    <p style="color:var(--text-sub); font-size:0.88rem; margin:6px 0 14px;">${escapeEventText(courseName)} · ${escapeEventText(dateStr)} (${escapeEventText(format12Hour(slotStart))})</p>
+    <textarea id="slotNoteInput" class="modal-input" rows="3" maxlength="240" placeholder="e.g. Missed: Unit 3 notes from Alex" style="resize:vertical;">${escapeEventText(current)}</textarea>
+    <div class="vpopup-actions" style="margin-top:8px;">
+      ${current ? `<button type="button" class="vpopup-btn vpopup-btn-cancel" onclick="saveSlotNote(true)">Delete</button>` : ''}
+      <button type="button" class="vpopup-btn vpopup-btn-confirm" onclick="saveSlotNote(false)">Save Note</button>
+    </div>`;
+  modalOverlay.classList.add('active');
+  document.body.classList.add('scroll-locked');
+  setTimeout(() => document.getElementById('slotNoteInput')?.focus(), 40);
+}
+
+function saveSlotNote(remove) {
+  if (!activeSlotNoteKey) return;
+  const input = document.getElementById('slotNoteInput');
+  const val = remove ? '' : (input?.value.trim() || '');
+  if (!val) {
+    delete classNotes[activeSlotNoteKey];
+  } else {
+    classNotes[activeSlotNoteKey] = val;
+  }
+  localStorage.setItem(NOTES_KEY, JSON.stringify(classNotes));
+  saveToDatabase();
+  forceCloseModal();
+  renderUI();
+}
+
+function getCourseNotes(courseId) {
+  return Object.entries(classNotes)
+    .map(([key, text]) => {
+      const parts = key.split('_');
+      return { key, date: parts[0], courseId: parts[1], start: parts.slice(2).join('_'), text };
+    })
+    .filter(item => item.text && (item.courseId === String(courseId) || Math.abs(Number(item.courseId) - Number(courseId)) < 1e-6))
+    .sort((a, b) => b.date.localeCompare(a.date));
+}
+
+function openCourseNotesModal(courseId) {
+  const course = courses.find(c => String(c.id) === String(courseId));
+  if (!course) return;
+  const notes = getCourseNotes(courseId);
+  const modalOverlay = document.getElementById('modalOverlay');
+  const modalContent = document.getElementById('modalContent');
+  modalContent.className = 'modal-content';
+  modalContent.innerHTML = `
+    <button class="close-btn" onclick="forceCloseModal()">×</button>
+    <h2>📝 ${escapeEventText(course.name)} Notes</h2>
+    <div class="history-list" style="margin-top:12px;">
+      ${notes.length ? notes.map(n => `
+        <div class="history-item" style="align-items:flex-start; gap:10px;">
+          <div>
+            <div style="font-size:0.75rem; color:var(--text-sub); font-weight:700;">${escapeEventText(n.date)} · ${escapeEventText(format12Hour(n.start))}</div>
+            <div style="margin-top:3px; color:var(--text-main);">${escapeEventText(n.text)}</div>
+          </div>
+          <button type="button" data-note-key="${escapeEventAttribute(n.key)}" data-course-id="${Number(courseId)}" onclick="deleteClassNote(this.dataset.noteKey, Number(this.dataset.courseId))" style="background:var(--absent-btn); color:#fff; border:0; border-radius:8px; padding:5px 9px; font-weight:800; cursor:pointer;">×</button>
+        </div>`).join('') : '<p style="color:var(--text-sub);">No notes saved for this course yet.</p>'}
+    </div>`;
+  modalOverlay.classList.add('active');
+  document.body.classList.add('scroll-locked');
+}
+
+function deleteClassNote(slotKey, courseId) {
+  delete classNotes[slotKey];
+  localStorage.setItem(NOTES_KEY, JSON.stringify(classNotes));
+  saveToDatabase();
+  openCourseNotesModal(courseId);
+  renderUI();
+}
+
+function renderExamCountdownHtml() {
+  if (!Array.isArray(events) || events.length === 0) return '';
+  const today = getTodayDateString();
+  const upcoming = events
+    .filter(e => e && e.date && e.date >= today)
+    .sort((a, b) => a.date.localeCompare(b.date));
+  if (!upcoming.length) return '';
+  const nextExam = upcoming.find(e => e.category === 'Exam') || upcoming.find(e => e.category === 'Assignment') || upcoming[0];
+  const delta = Math.round((new Date(`${nextExam.date}T00:00:00`) - new Date(`${today}T00:00:00`)) / 86400000);
+  const pillText = delta === 0 ? 'Today!' : delta === 1 ? 'Tomorrow' : `In ${delta} days`;
+  const icon = nextExam.category === 'Exam' ? '📝' : nextExam.category === 'Assignment' ? '📚' : '⏳';
+  return `
+    <button type="button" class="exam-countdown-banner" data-event-id="${escapeEventAttribute(nextExam.id)}" onclick="jumpToEventFromCountdown(this.dataset.eventId)">
+      <span class="exam-countdown-main">
+        <span class="exam-countdown-icon">${icon}</span>
+        <span class="exam-countdown-text">
+          <small>Next ${escapeEventText(nextExam.category || 'Event')} · ${escapeEventText(nextExam.date)}</small>
+          <strong>${escapeEventText(nextExam.title)}</strong>
+        </span>
+      </span>
+      <span class="exam-countdown-pill ${delta <= 3 ? 'is-urgent' : ''}">${escapeEventText(pillText)}</span>
+    </button>`;
+}
+
+function jumpToEventFromCountdown(eventId) {
+  switchTab('events');
+  setTimeout(() => focusEvent(eventId), 120);
+}
+
+function computeAttendanceAnalytics() {
+  const todayStr = getTodayDateString();
+  const now = new Date();
+  const nowStr = `${now.getHours().toString().padStart(2, '0')}:${now.getMinutes().toString().padStart(2, '0')}`;
+  const dailyMarks = readDailyMarks();
+  const daysOfWeek = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+
+  if (!academicCalendar?.startDate) {
+    return { records: [], currentStreak: 0, bestStreak: 0, fullDays: 0, needsCalendar: true };
+  }
+
+  let startStr = academicCalendar.startDate;
+  let endStr = todayStr;
+  if (academicCalendar?.endDate && academicCalendar.endDate < endStr) {
+    endStr = academicCalendar.endDate;
+  }
+
+  let curr = new Date(`${startStr}T00:00:00`);
+  const endObj = new Date(`${endStr}T00:00:00`);
+  const minCurr = new Date(`${endStr}T00:00:00`);
+  minCurr.setDate(minCurr.getDate() - 210);
+  if (curr < minCurr) curr = minCurr;
+
+  const records = [];
+  let runningStreak = 0;
+  let bestStreak = 0;
+  let fullDays = 0;
+
+  while (curr <= endObj) {
+    const dateStr = `${curr.getFullYear()}-${String(curr.getMonth() + 1).padStart(2, '0')}-${String(curr.getDate()).padStart(2, '0')}`;
+    const dayName = daysOfWeek[curr.getDay()];
+    const isHoliday = curr.getDay() === 0 ||
+      Boolean(academicCalendar?.holidays?.includes(dateStr)) ||
+      localStorage.getItem('holiday_' + dateStr) === 'true' ||
+      isAttendanceMarkingStopped(dateStr);
+    const isFullMarked = markedDates.includes(dateStr);
+    const isToday = dateStr === todayStr;
+
+    let presentCount = 0;
+    let absentCount = 0;
+    let activeSlots = 0;
+
+    if (!isHoliday) {
+      courses.forEach(course => {
+        (course.schedule?.[dayName] || []).forEach(slot => {
+          const slotMark = dailyMarks[`${dateStr}_${course.id}_${slot.start}`];
+          if (slotMark === 'cancelled') return;
+          activeSlots++;
+          if (isFullMarked || slotMark === 'present') presentCount++;
+          else if (slotMark === 'absent' || !isToday || nowStr > slot.end) absentCount++;
+        });
+      });
+    }
+
+    let level = 'empty';
+    let summaryText = `${dateStr}: No classes`;
+    if (isHoliday) {
+      level = 'holiday';
+      summaryText = `${dateStr}: Holiday / Paused`;
+    } else if (activeSlots > 0) {
+      if (absentCount === 0 && presentCount === activeSlots) {
+        level = 'present-all';
+        runningStreak++;
+        fullDays++;
+        if (runningStreak > bestStreak) bestStreak = runningStreak;
+        summaryText = `${dateStr}: All ${presentCount}/${activeSlots} attended`;
+      } else if (presentCount > 0) {
+        level = 'partial';
+        if (absentCount > 0) runningStreak = 0;
+        summaryText = `${dateStr}: ${presentCount}/${activeSlots} attended`;
+      } else if (absentCount > 0) {
+        level = 'absent-all';
+        runningStreak = 0;
+        summaryText = `${dateStr}: Missed (${absentCount} absent)`;
+      } else {
+        level = 'empty';
+        summaryText = `${dateStr}: Classes pending`;
+      }
+    }
+    records.push({ dateStr, dayOfWeek: curr.getDay(), level, summaryText });
+    curr.setDate(curr.getDate() + 1);
+  }
+
+  let currentStreak = 0;
+  for (let i = records.length - 1; i >= 0; i--) {
+    const rec = records[i];
+    if (rec.level === 'holiday' || rec.level === 'empty') continue;
+    if (rec.level === 'present-all') currentStreak++;
+    else break;
+  }
+
+  return { records, currentStreak, bestStreak, fullDays, needsCalendar: false };
+}
+
+function renderAnalyticsHeatmapHtml() {
+  const analytics = computeAttendanceAnalytics();
+  if (analytics.needsCalendar) {
+    return `
+      <section class="heatmap-card" aria-label="Attendance consistency heatmap and streaks">
+        <div class="heatmap-header">
+          <h3>Consistency &amp; Streaks</h3>
+          <button type="button" class="btn-slot-note" onclick="openModal('setupCalendar')">Set Semester Dates</button>
+        </div>
+        <p style="font-size:0.84rem; color:var(--text-sub); margin:0;">Set your Academic Calendar start date to unlock your attendance heatmap and daily streaks.</p>
+      </section>`;
+  }
+  if (!analytics.records.length) return '';
+
+  const weeks = [];
+  let currentWeek = new Array(7).fill(null);
+  analytics.records.forEach(rec => {
+    currentWeek[rec.dayOfWeek] = rec;
+    if (rec.dayOfWeek === 6) {
+      weeks.push(currentWeek);
+      currentWeek = new Array(7).fill(null);
+    }
+  });
+  if (currentWeek.some(Boolean)) weeks.push(currentWeek);
+
+  const gridHtml = weeks.map(week => `
+    <div class="heatmap-week">
+      ${week.map(cell => cell
+        ? `<button type="button" class="heatmap-cell" data-level="${cell.level}" title="${escapeEventAttribute(cell.summaryText)}" aria-label="${escapeEventAttribute(cell.summaryText)}" data-summary="${escapeEventAttribute(cell.summaryText)}" onclick="showHeatmapDayInfo(this.dataset.summary)"></button>`
+        : `<span class="heatmap-cell" data-level="empty" aria-hidden="true"></span>`).join('')}
+    </div>`).join('');
+
+  return `
+    <section class="heatmap-card" aria-label="Attendance consistency heatmap and streaks">
+      <div class="heatmap-header">
+        <h3>Consistency &amp; Streaks</h3>
+        <div class="heatmap-stats">
+          <span class="streak-pill is-hot">🔥 ${analytics.currentStreak}d streak</span>
+          <span class="streak-pill">🏆 Best: ${analytics.bestStreak}d</span>
+          <span class="streak-pill">✅ ${analytics.fullDays} full days</span>
+        </div>
+      </div>
+      <div class="heatmap-scroll">
+        <div class="heatmap-grid">${gridHtml}</div>
+      </div>
+      <div class="heatmap-footer">
+        <span>Tap any square for day details</span>
+        <div class="heatmap-legend">
+          <span><i style="background:#10b981;"></i>Full</span>
+          <span><i style="background:#f59e0b;"></i>Partial</span>
+          <span><i style="background:#ef4444;"></i>Missed</span>
+          <span><i style="background:var(--border-color);"></i>Holiday</span>
+        </div>
+      </div>
+    </section>`;
+}
+
+function showHeatmapDayInfo(summaryText) {
+  showCloudSyncNotice(summaryText);
+}
+
+let weeklyPlannerSkips = new Set();
+
+function getWeeklyPlannerSlots() {
+  const daysOrder = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
+  const result = {};
+  daysOrder.forEach(day => {
+    const slots = [];
+    courses.forEach(course => {
+      (course.schedule?.[day] || []).forEach(slot => {
+        slots.push({ courseId: course.id, courseName: course.name, start: slot.start, end: slot.end });
+      });
+    });
+    if (slots.length) {
+      slots.sort((a, b) => a.start.localeCompare(b.start));
+      result[day] = slots;
+    }
+  });
+  return result;
+}
+
+function openWeeklyBunkPlanner() {
+  if (!courses.length) return alert('Add a course first to use the Weekly Bunk Planner.');
+  weeklyPlannerSkips = new Set();
+  const modalOverlay = document.getElementById('modalOverlay');
+  const modalContent = document.getElementById('modalContent');
+  modalContent.className = 'modal-content planner-modal';
+  renderWeeklyBunkPlannerModal();
+  modalOverlay.classList.add('active');
+  document.body.classList.add('scroll-locked');
+}
+
+function renderWeeklyBunkPlannerModal() {
+  const modalContent = document.getElementById('modalContent');
+  const scheduleByDay = getWeeklyPlannerSlots();
+  const days = Object.keys(scheduleByDay);
+  const daysHtml = days.length ? days.map(day => {
+    const slots = scheduleByDay[day];
+    const allSkipped = slots.every((_, idx) => weeklyPlannerSkips.has(`${day}__${idx}`));
+    return `
+      <div class="planner-day-card">
+        <div class="planner-day-header">
+          <strong>${escapeEventText(day)}</strong>
+          <button type="button" class="planner-day-toggle ${allSkipped ? 'is-skipped' : ''}" onclick="togglePlannerDay('${escapeEventAttribute(day)}')">
+            ${allSkipped ? 'Attend Whole Day' : 'Skip Whole Day'}
+          </button>
+        </div>
+        <div class="planner-slot-list">
+          ${slots.map((slot, idx) => {
+            const key = `${day}__${idx}`;
+            const skipped = weeklyPlannerSkips.has(key);
+            return `<label class="planner-slot-chip"><input type="checkbox" ${skipped ? 'checked' : ''} onchange="togglePlannerSlot('${escapeEventAttribute(day)}', ${idx})"> <span>${skipped ? '❌ Skip' : '✅ Attend'} · ${escapeEventText(slot.courseName)} (${escapeEventText(format12Hour(slot.start))})</span></label>`;
+          }).join('')}
+        </div>
+      </div>`;
+  }).join('') : '<p style="color:var(--text-sub);">No weekly timetable classes configured yet.</p>';
+
+  modalContent.innerHTML = `
+    <button class="close-btn" onclick="forceCloseModal()" aria-label="Close weekly planner">×</button>
+    <h2>📅 Weekly Bunk Planner</h2>
+    <p style="color:var(--text-sub); font-size:0.86rem; margin:6px 0 10px;">Toggle classes or whole days to skip this week and preview how every course stays against your target.</p>
+    <div class="planner-days-list">${daysHtml}</div>
+    <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px;">
+      <strong style="font-size:0.9rem;">Projected Impact</strong>
+      <button type="button" class="btn-slot-note" onclick="resetWeeklyPlanner()">Reset Week</button>
+    </div>
+    <div id="weeklyPlannerResults" class="planner-results"></div>`;
+  updateWeeklyPlannerProjection();
+}
+
+function togglePlannerDay(day) {
+  const scheduleByDay = getWeeklyPlannerSlots();
+  const slots = scheduleByDay[day] || [];
+  const allSkipped = slots.every((_, idx) => weeklyPlannerSkips.has(`${day}__${idx}`));
+  slots.forEach((_, idx) => {
+    const key = `${day}__${idx}`;
+    if (allSkipped) weeklyPlannerSkips.delete(key);
+    else weeklyPlannerSkips.add(key);
+  });
+  renderWeeklyBunkPlannerModal();
+}
+
+function togglePlannerSlot(day, idx) {
+  const key = `${day}__${idx}`;
+  if (weeklyPlannerSkips.has(key)) weeklyPlannerSkips.delete(key);
+  else weeklyPlannerSkips.add(key);
+  renderWeeklyBunkPlannerModal();
+}
+
+function resetWeeklyPlanner() {
+  weeklyPlannerSkips.clear();
+  renderWeeklyBunkPlannerModal();
+}
+
+function updateWeeklyPlannerProjection() {
+  const container = document.getElementById('weeklyPlannerResults');
+  if (!container) return;
+  const scheduleByDay = getWeeklyPlannerSlots();
+  const plannedDelta = {};
+  courses.forEach(c => { plannedDelta[c.id] = { attend: 0, skip: 0 }; });
+
+  Object.entries(scheduleByDay).forEach(([day, slots]) => {
+    slots.forEach((slot, idx) => {
+      const bucket = plannedDelta[slot.courseId];
+      if (!bucket) return;
+      if (weeklyPlannerSkips.has(`${day}__${idx}`)) bucket.skip++;
+      else bucket.attend++;
+    });
+  });
+
+  const baseStats = getCalculatedAttendance();
+  container.innerHTML = courses.map(course => {
+    const p = Math.max(0, (baseStats[course.id]?.p || 0) + (course.present || 0));
+    const a = Math.max(0, (baseStats[course.id]?.a || 0) + (course.absent || 0));
+    const total = p + a;
+    const currPct = total ? (p / total) * 100 : 0;
+    const delta = plannedDelta[course.id] || { attend: 0, skip: 0 };
+    const projTotal = total + delta.attend + delta.skip;
+    const projPct = projTotal ? ((p + delta.attend) / projTotal) * 100 : 0;
+    const isSafe = !targetPercentage || projPct >= targetPercentage;
+    return `
+      <div class="planner-result-row">
+        <div style="min-width:0;">
+          <strong>${escapeEventText(course.name)}</strong><br>
+          <small style="color:var(--text-sub);">${currPct.toFixed(1)}% → <strong>${projPct.toFixed(1)}%</strong> (+${delta.attend} attend, +${delta.skip} skip)</small>
+        </div>
+        <span class="status-label" style="background:${isSafe ? 'var(--status-safe-bg)' : 'var(--status-critical-bg)'}; color:${isSafe ? 'var(--status-safe-text)' : 'var(--status-critical-text)'};">
+          ${isSafe ? 'Safe' : 'Below Target'}
+        </span>
+      </div>`;
+  }).join('');
+}
+
+async function requestNotificationPermission(autoEnableDefaults = true) {
+  if (!('Notification' in window)) return alert('Browser notifications are not supported on this device.');
+  const result = await Notification.requestPermission();
+  if (result === 'granted') {
+    if (autoEnableDefaults && !notificationPrefs.preClass && !notificationPrefs.endOfDay && !notificationPrefs.lowAttendance) {
+      notificationPrefs.preClass = true;
+      notificationPrefs.lowAttendance = true;
+      localStorage.setItem(NOTIF_PREFS_KEY, JSON.stringify(notificationPrefs));
+    }
+    sendTestNotification();
+  }
+  if (document.getElementById('settingsOverlay')?.classList.contains('active')) {
+    openSettingsTab('notifications');
+  }
+}
+
+function updateNotificationPref(key, enabled) {
+  notificationPrefs[key] = Boolean(enabled);
+  localStorage.setItem(NOTIF_PREFS_KEY, JSON.stringify(notificationPrefs));
+  if (enabled && 'Notification' in window && Notification.permission === 'default') {
+    requestNotificationPermission(false);
+  }
+}
+
+function deliverAppNotification(title, body) {
+  if ('Notification' in window && Notification.permission === 'granted') {
+    if (swRegistration?.showNotification) {
+      swRegistration.showNotification(title, { body, icon: 'icon-192.png', badge: 'icon-192.png' }).catch(() => {
+        new Notification(title, { body, icon: 'icon-192.png' });
+      });
+    } else {
+      new Notification(title, { body, icon: 'icon-192.png' });
+    }
+  } else {
+    showCloudSyncNotice(`${title}: ${body}`);
+  }
+}
+
+function sendTestNotification() {
+  deliverAppNotification('Attendance Tracker Alerts Active', 'You will receive class reminders and low-attendance alerts here.');
+}
+
+function checkAndTriggerNotifications() {
+  if (!currentUser) return;
+  if (!notificationPrefs.preClass && !notificationPrefs.endOfDay && !notificationPrefs.lowAttendance) return;
+
+  const todayStr = getTodayDateString();
+  const todayName = getTodayString();
+  let sentMap = {};
+  try {
+    const rawSent = JSON.parse(localStorage.getItem(NOTIF_SENT_KEY) || '{}');
+    if (rawSent && typeof rawSent === 'object') {
+      Object.entries(rawSent).forEach(([k, v]) => {
+        if (k.startsWith(todayStr)) sentMap[k] = v;
+      });
+    }
+  } catch {
+    sentMap = {};
+  }
+  const markSent = key => {
+    sentMap[key] = true;
+    localStorage.setItem(NOTIF_SENT_KEY, JSON.stringify(sentMap));
+  };
+
+  const now = new Date();
+  const nowMinutes = now.getHours() * 60 + now.getMinutes();
+
+  if (todayName !== 'Sunday' && !isTodayHoliday() && !isAttendanceMarkingStopped(todayStr)) {
+    const dailyMarks = readDailyMarks();
+    const todaysSlots = [];
+    courses.forEach(course => {
+      (course.schedule?.[todayName] || []).forEach(slot => {
+        todaysSlots.push({ course, slot });
+      });
+    });
+
+    if (notificationPrefs.preClass) {
+      todaysSlots.forEach(({ course, slot }) => {
+        const slotMark = dailyMarks[`${todayStr}_${course.id}_${slot.start}`];
+        if (slotMark === 'cancelled') return;
+        const [sh, sm] = slot.start.split(':').map(Number);
+        const startMins = sh * 60 + sm;
+        const diff = startMins - nowMinutes;
+        const key = `${todayStr}_pre_${course.id}_${slot.start}`;
+        if (diff > 0 && diff <= 10 && !sentMap[key]) {
+          const meta = [slot.room, slot.professor].filter(Boolean).join(' · ');
+          deliverAppNotification(`Class in ${diff} min: ${course.name}`, `${format12Hour(slot.start)}${meta ? ` · ${meta}` : ''}`);
+          markSent(key);
+        }
+      });
+    }
+
+    if (notificationPrefs.endOfDay && !markedDates.includes(todayStr)) {
+      todaysSlots.forEach(({ course, slot }) => {
+        const slotKey = `${todayStr}_${course.id}_${slot.start}`;
+        if (dailyMarks[slotKey]) return;
+        const [eh, em] = slot.end.split(':').map(Number);
+        const diffEnd = (eh * 60 + em) - nowMinutes;
+        const warnKey = `${todayStr}_eod_${course.id}_${slot.start}`;
+        if (diffEnd > 0 && diffEnd <= 15 && !sentMap[warnKey]) {
+          deliverAppNotification(`Mark Attendance: ${course.name}`, `Ends in ${diffEnd} min (${format12Hour(slot.end)}) — unmarked slots auto-record absent.`);
+          markSent(warnKey);
+        }
+      });
+    }
+  }
+
+  if (notificationPrefs.lowAttendance && targetPercentage) {
+    const baseStats = getCalculatedAttendance();
+    courses.forEach(course => {
+      const p = Math.max(0, (baseStats[course.id]?.p || 0) + (course.present || 0));
+      const a = Math.max(0, (baseStats[course.id]?.a || 0) + (course.absent || 0));
+      const total = p + a;
+      if (total > 0) {
+        const pct = (p / total) * 100;
+        const lowKey = `${todayStr}_low_${course.id}`;
+        if (pct < targetPercentage && !sentMap[lowKey]) {
+          deliverAppNotification(`Low Attendance: ${course.name}`, `Currently ${pct.toFixed(1)}% (below ${targetPercentage}% target).`);
+          markSent(lowKey);
+        }
+      }
+    });
+  }
+}
+
+// ==========================================
+// 12. APP INITIALIZATION & STARTUP
 // ==========================================
 startLiveClock(); 
 updateHolidayButton(); 
 updateMarkingToggleButton();
 renderUI(); 
+checkAndTriggerNotifications();
+setInterval(checkAndTriggerNotifications, 30000); 
 let dashboardResizeTimer;
 window.addEventListener('resize', () => {
   clearTimeout(dashboardResizeTimer);

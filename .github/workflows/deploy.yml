@@ -30,7 +30,7 @@ jobs:
       - name: Stage public static site
         run: |
           mkdir -p _site
-          cp index.html styles.css script.js manifest.json icon-192.png icon-512.png icon.svg _site/
+          cp index.html styles.css script.js sw.js manifest.json icon-192.png icon-512.png icon.svg _site/
 
       - name: Upload site artifact
         uses: actions/upload-pages-artifact@v3

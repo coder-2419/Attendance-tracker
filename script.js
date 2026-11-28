@@ -96,7 +96,31 @@ function normalizeSemesterArchive(rawArchive) {
     if (changed) localStorage.setItem(SEMESTERS_KEY, JSON.stringify(archive));
   } catch {}
 })();
-let attendanceStoppedDate = localStorage.getItem(STOPPED_DATE_KEY) || null;
+function getStoppedDateStorageKey(sem = currentSemester) {
+  return `${STOPPED_DATE_KEY}_${sem}`;
+}
+
+function getSemesterStoppedDate(sem = currentSemester) {
+  const archive = JSON.parse(localStorage.getItem(SEMESTERS_KEY) || '{}');
+  if (archive[sem] && 'attendanceStoppedDate' in archive[sem]) {
+    return archive[sem].attendanceStoppedDate || null;
+  }
+  return localStorage.getItem(getStoppedDateStorageKey(sem)) || null;
+}
+
+function setSemesterStoppedDate(dateVal, sem = currentSemester) {
+  const normalized = dateVal || null;
+  if (sem === currentSemester) attendanceStoppedDate = normalized;
+  if (normalized) localStorage.setItem(getStoppedDateStorageKey(sem), normalized);
+  else localStorage.removeItem(getStoppedDateStorageKey(sem));
+  const { archive } = normalizeSemesterArchive(JSON.parse(localStorage.getItem(SEMESTERS_KEY) || '{}'));
+  if (archive[sem]) {
+    archive[sem].attendanceStoppedDate = normalized;
+    localStorage.setItem(SEMESTERS_KEY, JSON.stringify(archive));
+  }
+}
+
+let attendanceStoppedDate = getSemesterStoppedDate(currentSemester);
 let cloudSaveQueue = Promise.resolve();
 let cloudSyncNoticeTimer = null;
 
@@ -185,8 +209,7 @@ function applyUserDataToApp(data) {
   const activeArchive = JSON.parse(localStorage.getItem(SEMESTERS_KEY) || '{}');
   const activeSemEntry = activeArchive[currentSemester] || {};
   attendanceStoppedDate = activeSemEntry.attendanceStoppedDate || null;
-  if (attendanceStoppedDate) localStorage.setItem(STOPPED_DATE_KEY, attendanceStoppedDate);
-  else localStorage.removeItem(STOPPED_DATE_KEY);
+  setSemesterStoppedDate(attendanceStoppedDate, currentSemester);
   classNotes = (activeSemEntry.classNotes && typeof activeSemEntry.classNotes === 'object') ? activeSemEntry.classNotes : {};
   localStorage.setItem(NOTES_KEY, JSON.stringify(classNotes));
   updateMarkingToggleButton();
@@ -469,7 +492,7 @@ async function loadSemester(name) {
   localStorage.setItem(NOTES_KEY, JSON.stringify(classNotes));
   if (academicCalendar) localStorage.setItem(CALENDAR_KEY, JSON.stringify(academicCalendar)); else localStorage.removeItem(CALENDAR_KEY);
   if (targetPercentage) localStorage.setItem('target_percentage', targetPercentage); else localStorage.removeItem('target_percentage');
-  if (attendanceStoppedDate) localStorage.setItem(STOPPED_DATE_KEY, attendanceStoppedDate); else localStorage.removeItem(STOPPED_DATE_KEY);
+  setSemesterStoppedDate(attendanceStoppedDate, currentSemester);
   selectedAttendanceDate = getTodayDateString();
   currentSelectedDay = getTodayString();
   updateHolidayButton();
@@ -1171,12 +1194,14 @@ function updateHolidayButton() {
 }
 
 function isAttendanceMarkingStopped(dateStr = getTodayDateString()) {
-  return Boolean(attendanceStoppedDate && dateStr >= attendanceStoppedDate);
+  const stopped = getSemesterStoppedDate(currentSemester);
+  return Boolean(stopped && dateStr >= stopped);
 }
 
 function updateMarkingToggleButton() {
   const btn = document.getElementById('toggleMarkingBtn');
   if (!btn) return;
+  attendanceStoppedDate = getSemesterStoppedDate(currentSemester);
   if (attendanceStoppedDate) {
     btn.classList.add('stopped');
     btn.textContent = 'Start Marking Attendance';
@@ -1189,16 +1214,15 @@ function updateMarkingToggleButton() {
 }
 
 async function toggleSemesterAttendanceMarking() {
-  if (attendanceStoppedDate) {
+  const currentStopped = getSemesterStoppedDate(currentSemester);
+  if (currentStopped) {
     if (!(await confirmDataChange(`Start marking attendance again for ${currentSemester}`, true))) return;
-    attendanceStoppedDate = null;
-    localStorage.removeItem(STOPPED_DATE_KEY);
+    setSemesterStoppedDate(null, currentSemester);
     addHistory(`Started marking attendance (${currentSemester})`);
   } else {
     const todayStr = getTodayDateString();
     if (!(await confirmDataChange(`Stop marking attendance from ${todayStr} for ${currentSemester}`, true))) return;
-    attendanceStoppedDate = todayStr;
-    localStorage.setItem(STOPPED_DATE_KEY, todayStr);
+    setSemesterStoppedDate(todayStr, currentSemester);
     addHistory(`Stopped marking attendance from ${todayStr} (${currentSemester})`);
   }
   updateMarkingToggleButton();
@@ -1582,6 +1606,7 @@ function renderUI() {
 
   const timeContainer = document.getElementById('timetableContainer');
   const editBtn = document.getElementById('editTimetableBtn');
+  updateMarkingToggleButton();
   const todayStr = getTodayDateString();
   const activeEditDate = getActiveAttendanceDate();
   const datePicker = document.getElementById('timetableDatePicker');

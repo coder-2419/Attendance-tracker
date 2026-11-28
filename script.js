@@ -63,7 +63,39 @@ const STOPPED_DATE_KEY = 'attendance_stopped_date_v1';
 const NOTES_KEY = 'attendance_class_notes_v1';
 const NOTIF_PREFS_KEY = 'attendance_notif_prefs_v1';
 const NOTIF_SENT_KEY = 'attendance_notif_sent_v1';
-let currentSemester = localStorage.getItem(SEMESTER_KEY) || 'Sem 1';
+let currentSemester = localStorage.getItem(SEMESTER_KEY) || 'Semester 1';
+if (currentSemester === 'Sem 1') {
+  currentSemester = 'Semester 1';
+  localStorage.setItem(SEMESTER_KEY, currentSemester);
+}
+
+function normalizeSemesterArchive(rawArchive) {
+  const archive = (rawArchive && typeof rawArchive === 'object') ? { ...rawArchive } : {};
+  let changed = false;
+  if ('Sem 1' in archive) {
+    delete archive['Sem 1'];
+    changed = true;
+  }
+  for (let i = 2; i <= 8; i++) {
+    const legacyKey = `Sem ${i}`;
+    const canonicalKey = `Semester ${i}`;
+    if (legacyKey in archive) {
+      if (!(canonicalKey in archive)) {
+        archive[canonicalKey] = archive[legacyKey];
+      }
+      delete archive[legacyKey];
+      changed = true;
+    }
+  }
+  return { archive, changed };
+}
+
+(() => {
+  try {
+    const { archive, changed } = normalizeSemesterArchive(JSON.parse(localStorage.getItem(SEMESTERS_KEY) || '{}'));
+    if (changed) localStorage.setItem(SEMESTERS_KEY, JSON.stringify(archive));
+  } catch {}
+})();
 let attendanceStoppedDate = localStorage.getItem(STOPPED_DATE_KEY) || null;
 let cloudSaveQueue = Promise.resolve();
 let cloudSyncNoticeTimer = null;
@@ -126,10 +158,11 @@ function applyUserDataToApp(data) {
     localStorage.setItem('daily_marks_v41', JSON.stringify(data.dailyMarks));
   }
   if (data.semesterArchive && typeof data.semesterArchive === 'object') {
-    localStorage.setItem(SEMESTERS_KEY, JSON.stringify(data.semesterArchive));
+    const { archive } = normalizeSemesterArchive(data.semesterArchive);
+    localStorage.setItem(SEMESTERS_KEY, JSON.stringify(archive));
   }
   if (data.currentSemester) {
-    currentSemester = data.currentSemester;
+    currentSemester = data.currentSemester === 'Sem 1' ? 'Semester 1' : data.currentSemester.replace(/^Sem (\d+)$/, 'Semester $1');
     localStorage.setItem(SEMESTER_KEY, currentSemester);
   }
   if (data.defaultTimetable && typeof data.defaultTimetable === 'object') {
@@ -389,36 +422,73 @@ function loadFromDatabase() {
 let courses = loadFromDatabase();
 
 function snapshotSemester() {
-  const archive = JSON.parse(localStorage.getItem(SEMESTERS_KEY) || '{}');
-  archive[currentSemester] = { courses, dailyMarks: JSON.parse(localStorage.getItem('daily_marks_v41') || '{}'), markedDates, academicCalendar, targetPercentage, attendanceStoppedDate, classNotes };
+  const { archive } = normalizeSemesterArchive(JSON.parse(localStorage.getItem(SEMESTERS_KEY) || '{}'));
+  archive[currentSemester] = JSON.parse(JSON.stringify({
+    courses,
+    dailyMarks: readDailyMarks(),
+    markedDates,
+    academicCalendar,
+    targetPercentage,
+    attendanceStoppedDate,
+    classNotes,
+    manualHolidays: getManualHolidayOverrides()
+  }));
   localStorage.setItem(SEMESTERS_KEY, JSON.stringify(archive));
 }
 
 async function loadSemester(name) {
-  if (name === currentSemester) return;
-  if (!(await confirmDataChange(`Switch to ${name}`, true))) return;
+  if (!name || name === currentSemester) return;
+  const confirmed = await confirmDataChange(`Switch to ${name}`, true);
+  if (!confirmed) {
+    const homeSelect = document.getElementById('homeSemesterSelect');
+    if (homeSelect) homeSelect.value = currentSemester;
+    return;
+  }
+  if (isEditingTimetable) {
+    isEditingTimetable = false;
+    inlineEditSchedule = [];
+    inlineEditSchedules = {};
+  }
   snapshotSemester();
   const archive = JSON.parse(localStorage.getItem(SEMESTERS_KEY) || '{}');
   currentSemester = name;
   localStorage.setItem(SEMESTER_KEY, name);
-  const data = archive[name] || { courses: [], dailyMarks: {}, markedDates: [], academicCalendar: null, targetPercentage: null, attendanceStoppedDate: null, classNotes: {} };
-  courses = data.courses || [];
-  markedDates = data.markedDates || [];
-  academicCalendar = data.academicCalendar || null;
-  targetPercentage = data.targetPercentage || null;
-  attendanceStoppedDate = data.attendanceStoppedDate || null;
-  classNotes = (data.classNotes && typeof data.classNotes === 'object') ? data.classNotes : {};
+  const rawData = archive[name]
+    ? JSON.parse(JSON.stringify(archive[name]))
+    : { courses: [], dailyMarks: {}, markedDates: [], academicCalendar: null, targetPercentage: null, attendanceStoppedDate: null, classNotes: {}, manualHolidays: [] };
+  courses = Array.isArray(rawData.courses) ? rawData.courses : [];
+  markedDates = Array.isArray(rawData.markedDates) ? rawData.markedDates : [];
+  academicCalendar = rawData.academicCalendar || null;
+  targetPercentage = rawData.targetPercentage || null;
+  attendanceStoppedDate = rawData.attendanceStoppedDate || null;
+  classNotes = (rawData.classNotes && typeof rawData.classNotes === 'object') ? rawData.classNotes : {};
+  restoreManualHolidayOverrides(Array.isArray(rawData.manualHolidays) ? rawData.manualHolidays : []);
   localStorage.setItem(DB_KEY, JSON.stringify(courses));
-  localStorage.setItem('daily_marks_v41', JSON.stringify(data.dailyMarks || {}));
+  localStorage.setItem('daily_marks_v41', JSON.stringify(rawData.dailyMarks || {}));
   localStorage.setItem(MARKED_DATES_KEY, JSON.stringify(markedDates));
   localStorage.setItem(NOTES_KEY, JSON.stringify(classNotes));
   if (academicCalendar) localStorage.setItem(CALENDAR_KEY, JSON.stringify(academicCalendar)); else localStorage.removeItem(CALENDAR_KEY);
   if (targetPercentage) localStorage.setItem('target_percentage', targetPercentage); else localStorage.removeItem('target_percentage');
   if (attendanceStoppedDate) localStorage.setItem(STOPPED_DATE_KEY, attendanceStoppedDate); else localStorage.removeItem(STOPPED_DATE_KEY);
+  selectedAttendanceDate = getTodayDateString();
+  currentSelectedDay = getTodayString();
+  updateHolidayButton();
   updateMarkingToggleButton();
   saveToDatabase();
   renderUI();
-  openSettingsTab('semesters');
+}
+
+function renderSemesterBarHtml() {
+  const { archive } = normalizeSemesterArchive(JSON.parse(localStorage.getItem(SEMESTERS_KEY) || '{}'));
+  const standardSemesters = Array.from({ length: 8 }, (_, index) => `Semester ${index + 1}`);
+  const choices = [...new Set([...standardSemesters, ...Object.keys(archive), currentSemester])];
+  return `
+    <div class="home-semester-bar">
+      <label class="home-semester-label" for="homeSemesterSelect">🎓 Semester</label>
+      <select id="homeSemesterSelect" onchange="loadSemester(this.value)">
+        ${choices.map(name => `<option value="${escapeEventAttribute(name)}" ${name === currentSemester ? 'selected' : ''}>${escapeEventText(name)}</option>`).join('')}
+      </select>
+    </div>`;
 }
 
 async function createTimetableShare() {
@@ -1659,7 +1729,8 @@ function renderUI() {
   }
 
   const listContainer = document.getElementById('courseList');
-  listContainer.innerHTML = `<div class="report-actions"><div class="report-export-actions"><button class="export-csv-btn" onclick="downloadAttendanceCsv()">📊 Export Excel / CSV</button><button class="export-pdf-btn" onclick="printAdvisorReport()">📄 Print Attendance Report PDF</button></div><div class="report-sim-actions"><button class="simulator-launch" onclick="openWhatIfSimulator()">What-If Simulator</button><button class="weekly-planner-btn" onclick="openWeeklyBunkPlanner()">📅 Weekly Planner</button></div></div>`;
+  listContainer.innerHTML = renderSemesterBarHtml();
+  listContainer.innerHTML += `<div class="report-actions"><div class="report-export-actions"><button class="export-csv-btn" onclick="downloadAttendanceCsv()">📊 Export Excel / CSV</button><button class="export-pdf-btn" onclick="printAdvisorReport()">📄 Print Attendance Report PDF</button></div><div class="report-sim-actions"><button class="simulator-launch" onclick="openWhatIfSimulator()">What-If Simulator</button><button class="weekly-planner-btn" onclick="openWeeklyBunkPlanner()">📅 Weekly Planner</button></div></div>`;
   listContainer.innerHTML += renderExamCountdownHtml();
   if (courses.length === 0) { 
     listContainer.innerHTML += `<section class="empty-courses"><h2>No courses yet</h2><p>Add your courses to start tracking attendance and planning your safe bunk buffer.</p><button class="btn-present" onclick="openModal('addCourse')">Add a course</button></section>`;
@@ -1895,25 +1966,6 @@ function openSettingsTab(tab) {
     return;
   }
   const actionMap = {account:'authModal',help:'userManual',calendar:'setupCalendar',target:'setTarget',edit:'editAttendance',add:'addCourse',remove:'removeCourse'};
-  if (tab === 'semesters') {
-    const archive = JSON.parse(localStorage.getItem(SEMESTERS_KEY) || '{}');
-    const standardSemesters = Array.from({ length: 8 }, (_, index) => `Sem ${index + 1}`);
-    const choices = [...new Set([...standardSemesters, ...Object.keys(archive), currentSemester])];
-    panel.innerHTML = `
-      <section class="settings-tool-section">
-        <h3>Semester Archive</h3>
-        <p>Keep courses, attendance, target, and calendar data organized by semester.</p>
-        <div class="settings-tool-block">
-          <label for="semesterChoice">Choose a semester</label>
-          <div class="settings-tool-controls settings-semester-controls">
-            <select id="semesterChoice">${choices.map(name => `<option value="${escapeEventAttribute(name)}" ${name === currentSemester ? 'selected' : ''}>${escapeEventText(name)}</option>`).join('')}</select>
-            <button type="button" class="btn-present" onclick="loadSemester(document.getElementById('semesterChoice').value)">Open Semester</button>
-          </div>
-          <p class="settings-tool-note">Switching saves the current semester before opening the selected one.</p>
-        </div>
-      </section>`;
-    return;
-  }
   if (tab === 'sharing') {
     panel.innerHTML = `
       <section class="settings-tool-section">
@@ -2014,7 +2066,6 @@ const SETTINGS_TAB_ICONS = {
   remove: '<circle cx="12" cy="12" r="9"/><path d="M8 12h8"/>',
   reset: '<path d="M4 11a8 8 0 1 1 2.3 5.7M4 5v6h6"/>',
   events: '<path d="M5 4h14v17H5zM8 2v4M16 2v4M5 9h14M8 13h2M14 13h2M8 17h2"/>',
-  semesters: '<path d="M4 5.5c3-1.5 5.7-1.2 8 1v14c-2.3-2.2-5-2.5-8-1zM20 5.5c-3-1.5-5.7-1.2-8 1v14c2.3-2.2 5-2.5 8-1z"/>',
   sharing: '<circle cx="18" cy="5" r="2.5"/><circle cx="6" cy="12" r="2.5"/><circle cx="18" cy="19" r="2.5"/><path d="m8.3 10.8 7.4-4.6M8.3 13.2l7.4 4.6"/>',
   notifications: '<path d="M18 8a6 6 0 1 0-12 0c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.7 21a2 2 0 0 1-3.4 0"/>'
 };

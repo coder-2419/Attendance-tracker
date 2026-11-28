@@ -463,7 +463,7 @@ function saveToDatabase() {
   if (currentUser && db) {
     const uid = currentUser.uid;
     const snapshot = JSON.parse(JSON.stringify({
-      email: currentUser.email,
+      email: currentUser.email || '',
       courses: courses,
       historyLog: historyLog,
       markedDates: markedDates,
@@ -476,6 +476,7 @@ function saveToDatabase() {
       manualHolidays: getManualHolidayOverrides(),
       events: events
     }));
+    const serializedSnapshot = JSON.stringify(snapshot);
     const payload = {
       ...snapshot,
       lastUpdated: firebase.firestore.FieldValue.serverTimestamp()
@@ -483,13 +484,14 @@ function saveToDatabase() {
     const pendingKey = pendingSyncKey(uid);
     // Keep a per-account outbox until Firestore confirms the write. If a refresh
     // happens while offline or rules reject the write, the newest edit survives.
-    localStorage.setItem(pendingKey, JSON.stringify(snapshot));
-    // Serialize writes so rapid attendance taps cannot finish out of order and
-    // replace a newer snapshot with an older one.
+    localStorage.setItem(pendingKey, serializedSnapshot);
+    // Serialize writes so rapid attendance taps cannot finish out of order.
+    // Use mergeFields on top-level keys so deleted map entries (e.g. cancelled
+    // marks or deleted notes/semesters) are replaced rather than deep-merged.
     cloudSaveQueue = cloudSaveQueue.catch(() => {}).then(() =>
-      db.collection('users').doc(uid).set(payload, { merge: true })
+      db.collection('users').doc(uid).set(payload, { mergeFields: Object.keys(payload) })
     ).then(() => {
-      if (localStorage.getItem(pendingKey) === JSON.stringify(snapshot)) {
+      if (localStorage.getItem(pendingKey) === serializedSnapshot) {
         localStorage.removeItem(pendingKey);
       }
     }).catch(err => {
@@ -544,6 +546,50 @@ if (auth) {
   openModal('authModal');
 }
 
+async function syncWithCloudNow() {
+  if (!currentUser || !db) return;
+  const uid = currentUser.uid;
+  const pendingKey = pendingSyncKey(uid);
+  const pendingData = localStorage.getItem(pendingKey);
+  const userDocRef = db.collection('users').doc(uid);
+
+  if (pendingData) {
+    try {
+      const localChanges = JSON.parse(pendingData);
+      const retryPayload = {
+        ...localChanges,
+        lastUpdated: firebase.firestore.FieldValue.serverTimestamp()
+      };
+      await cloudSaveQueue.catch(() => {}).then(() =>
+        userDocRef.set(retryPayload, { mergeFields: Object.keys(retryPayload) })
+      );
+      if (localStorage.getItem(pendingKey) === pendingData) {
+        localStorage.removeItem(pendingKey);
+      }
+    } catch (err) {
+      console.error('Pending sync retry failed:', err);
+    }
+    return;
+  }
+
+  try {
+    const serverDoc = await userDocRef.get({ source: 'server' });
+    if (serverDoc.exists && !localStorage.getItem(pendingKey)) {
+      const data = serverDoc.data();
+      userRole = data.role === 'admin' ? 'admin' : 'student';
+      applyUserDataToApp(data);
+      renderUI();
+    }
+  } catch (err) {
+    console.warn('Cloud refresh skipped:', err?.code || err?.message || err);
+  }
+}
+
+window.addEventListener('online', () => { syncWithCloudNow(); });
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible') syncWithCloudNow();
+});
+
 function listenToUserDocRealtime(uid) {
   if (!db) return;
   userDocUnsubscribe = db.collection('users').doc(uid).onSnapshot(doc => {
@@ -553,8 +599,12 @@ function listenToUserDocRealtime(uid) {
       if (!doc.metadata.hasPendingWrites && !localStorage.getItem(pendingSyncKey(uid))) {
         applyUserDataToApp(data);
         renderUI();
+      } else if (localStorage.getItem(pendingSyncKey(uid))) {
+        syncWithCloudNow();
       }
     }
+  }, err => {
+    console.warn('Realtime sync listener error:', err?.code || err?.message || err);
   });
 }
 
@@ -579,7 +629,11 @@ async function loadUserDataFromFirestore(uid) {
             createdAt: firebase.firestore.FieldValue.serverTimestamp()
           };
       try {
-        await userDocRef.set(retryPayload, { merge: doc.exists });
+        if (doc.exists) {
+          await userDocRef.set(retryPayload, { mergeFields: Object.keys(retryPayload) });
+        } else {
+          await userDocRef.set(retryPayload);
+        }
         if (localStorage.getItem(pendingKey) === pendingData) localStorage.removeItem(pendingKey);
       } catch (err) {
         console.error('Queued Firestore sync failed:', err);
@@ -964,19 +1018,54 @@ function startLiveClock() {
   }, 1000);
 }
 
+let selectedAttendanceDate = '';
+
+function getDateDayName(dateStr) {
+  if (!dateStr) return getTodayString();
+  const parsed = new Date(`${dateStr}T00:00:00`);
+  if (Number.isNaN(parsed.getTime())) return getTodayString();
+  const days = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+  return days[parsed.getDay()];
+}
+
+function getActiveAttendanceDate() {
+  const candidate = selectedAttendanceDate || getTodayDateString();
+  return getDateDayName(candidate) === currentSelectedDay ? candidate : '';
+}
+
+function isDateHoliday(dateStr = getTodayDateString()) {
+  const manualHoliday = localStorage.getItem('holiday_' + dateStr) === 'true';
+  const calendarHoliday = academicCalendar && academicCalendar.holidays && academicCalendar.holidays.includes(dateStr);
+  return manualHoliday || calendarHoliday;
+}
+
 function isTodayHoliday() { 
-  const todayStr = getTodayDateString();
-  const manualHoliday = localStorage.getItem('holiday_' + todayStr) === 'true';
-  const calendarHoliday = academicCalendar && academicCalendar.holidays && academicCalendar.holidays.includes(todayStr);
-  return manualHoliday || calendarHoliday; 
+  return isDateHoliday(getTodayDateString());
+}
+
+function selectAttendanceDate(dateStr) {
+  if (isEditingTimetable) inlineEditSchedules[currentSelectedDay] = inlineEditSchedule;
+  selectedAttendanceDate = dateStr || getTodayDateString();
+  currentSelectedDay = getDateDayName(selectedAttendanceDate);
+  if (isEditingTimetable) inlineEditSchedule = inlineEditSchedules[currentSelectedDay] || getScheduleForDay(currentSelectedDay);
+  updateHolidayButton();
+  renderUI();
+}
+
+function openAttendanceForDate(dateStr) {
+  if (!requireSignedIn()) return;
+  if (currentTab !== 'timetable') switchTab('timetable');
+  selectAttendanceDate(dateStr);
 }
 
 async function toggleHoliday() {
-  if (getTodayString() === 'Sunday') return; 
-  const todayStr = getTodayDateString();
-  if (!(await confirmDataChange('Change today’s holiday status', true))) return;
-  if (localStorage.getItem('holiday_' + todayStr) === 'true') localStorage.removeItem('holiday_' + todayStr);
-  else localStorage.setItem('holiday_' + todayStr, 'true');
+  const targetDate = getActiveAttendanceDate() || getTodayDateString();
+  const targetDayName = getDateDayName(targetDate);
+  if (targetDayName === 'Sunday') return;
+  const label = targetDate === getTodayDateString() ? 'today’s holiday status' : `holiday status for ${targetDate}`;
+  if (!(await confirmDataChange(`Change ${label}`, true))) return;
+  if (localStorage.getItem('holiday_' + targetDate) === 'true') localStorage.removeItem('holiday_' + targetDate);
+  else localStorage.setItem('holiday_' + targetDate, 'true');
   saveToDatabase();
   updateHolidayButton(); 
   renderUI(); 
@@ -985,19 +1074,21 @@ async function toggleHoliday() {
 function updateHolidayButton() {
   const btn = document.getElementById('holidayBtn');
   if (!btn) return;
-  const todayStr = getTodayDateString();
+  const targetDate = getActiveAttendanceDate() || getTodayDateString();
+  const targetDayName = getDateDayName(targetDate);
+  const isTodayTarget = targetDate === getTodayDateString();
   
-  if (getTodayString() === 'Sunday') {
+  if (targetDayName === 'Sunday') {
     btn.classList.add('active');
     btn.innerText = 'SUNDAY - HOLIDAY';
     btn.style.pointerEvents = 'none'; 
-  } else if (localStorage.getItem('holiday_' + todayStr) === 'true' || (academicCalendar && academicCalendar.holidays && academicCalendar.holidays.includes(todayStr))) { 
+  } else if (isDateHoliday(targetDate)) { 
     btn.classList.add('active'); 
     btn.innerText = 'HOLIDAY ACTIVE'; 
     btn.style.pointerEvents = 'auto';
   } else { 
     btn.classList.remove('active'); 
-    btn.innerText = 'Mark Today Holiday'; 
+    btn.innerText = isTodayTarget ? 'Mark Today Holiday' : 'Mark Date Holiday'; 
     btn.style.pointerEvents = 'auto';
   }
 }
@@ -1081,12 +1172,12 @@ function getCalculatedAttendance() {
               if (slotMark === 'cancelled') {
                 // Cancelled sessions do not contribute to attendance totals.
                 return;
-              } else if (isFullDayMarked) {
-                calc[course.id].p += 1;
               } else if (slotMark === 'present') {
                 calc[course.id].p += 1;
               } else if (slotMark === 'absent') {
                 calc[course.id].a += 1;
+              } else if (isFullDayMarked) {
+                calc[course.id].p += 1;
               } else {
                 if (!isToday) {
                   calc[course.id].a += 1;
@@ -1131,17 +1222,30 @@ function getBunkStatus(present, absent) {
   }
 }
 
-function toggleSlotAttendance(courseId, slotStart, clickedStatus) {
-  const todayStr = getTodayDateString();
-  if (isAttendanceMarkingStopped(todayStr)) {
+function toggleSlotAttendance(courseId, slotStart, clickedStatus, targetDateStr = '') {
+  const dateStr = targetDateStr || getActiveAttendanceDate() || getTodayDateString();
+  if (isAttendanceMarkingStopped(dateStr)) {
     return alert("Attendance marking is stopped for this semester. Tap 'Start Marking Attendance' to resume.");
   }
-  const slotKey = `${todayStr}_${courseId}_${slotStart}`;
+  const slotKey = `${dateStr}_${courseId}_${slotStart}`;
   let dailyMarks = JSON.parse(localStorage.getItem('daily_marks_v41')) || {};
   const currentStatus = dailyMarks[slotKey];
   const course = courses.find(c => c.id === courseId);
   if (!course) return;
   
+  // If editing a previously full-marked day away from present, preserve other slots before unmarking the day.
+  if (markedDates.includes(dateStr) && clickedStatus !== 'present') {
+    const dayName = getDateDayName(dateStr);
+    courses.forEach(c => {
+      (c.schedule?.[dayName] || []).forEach(slot => {
+        const k = `${dateStr}_${c.id}_${slot.start}`;
+        if (!dailyMarks[k]) dailyMarks[k] = 'present';
+      });
+    });
+    markedDates = markedDates.filter(d => d !== dateStr);
+    localStorage.setItem(MARKED_DATES_KEY, JSON.stringify(markedDates));
+  }
+
   if (currentStatus === clickedStatus) {
     if (clickedStatus !== 'cancelled') return;
     delete dailyMarks[slotKey];
@@ -1156,7 +1260,7 @@ function toggleSlotAttendance(courseId, slotStart, clickedStatus) {
   
   localStorage.setItem('daily_marks_v41', JSON.stringify(dailyMarks));
   saveToDatabase();
-  checkAndAutoMarkDay(); 
+  checkAndAutoMarkDay(dateStr); 
   renderUI();
 }
 
@@ -1203,51 +1307,50 @@ function finalizeMissedClasses() {
   }
 }
 
-function checkAndAutoMarkDay() {
-  const todayStr = getTodayDateString();
-  const todayName = getTodayString();
-  if (markedDates.includes(todayStr)) return; 
+function checkAndAutoMarkDay(dateStr = getTodayDateString()) {
+  const dayName = getDateDayName(dateStr);
+  if (markedDates.includes(dateStr)) return; 
 
   let dailyMarks = JSON.parse(localStorage.getItem('daily_marks_v41')) || {};
   let allPresent = true;
-  let totalClassesToday = 0;
+  let totalClassesOnDay = 0;
 
   courses.forEach(c => {
-    if (c.schedule && c.schedule[todayName]) {
-      c.schedule[todayName].forEach(slot => {
-        totalClassesToday++;
-        const slotKey = `${todayStr}_${c.id}_${slot.start}`;
+    if (c.schedule && c.schedule[dayName]) {
+      c.schedule[dayName].forEach(slot => {
+        totalClassesOnDay++;
+        const slotKey = `${dateStr}_${c.id}_${slot.start}`;
         if (dailyMarks[slotKey] !== 'present') allPresent = false;
       });
     }
   });
 
-  if (totalClassesToday > 0 && allPresent) {
-    markedDates.push(todayStr); 
-    addHistory(`All classes attended! Auto-marked calendar for ${todayStr}.`);
+  if (totalClassesOnDay > 0 && allPresent) {
+    markedDates.push(dateStr); 
+    addHistory(`All classes attended! Auto-marked calendar for ${dateStr}.`);
     localStorage.setItem(MARKED_DATES_KEY, JSON.stringify(markedDates));
     saveToDatabase();
   }
 }
 
-function markAllClassesPresent() {
-  const todayName = getTodayString();
-  if (currentSelectedDay !== todayName || todayName === 'Sunday' || isTodayHoliday()) return;
-  const todayStr = getTodayDateString();
-  if (isAttendanceMarkingStopped(todayStr)) {
+function markAllClassesPresent(targetDateStr = '') {
+  const dateStr = targetDateStr || getActiveAttendanceDate() || getTodayDateString();
+  const dayName = getDateDayName(dateStr);
+  if (dayName === 'Sunday' || isDateHoliday(dateStr)) return;
+  if (isAttendanceMarkingStopped(dateStr)) {
     return alert("Attendance marking is stopped for this semester. Tap 'Start Marking Attendance' to resume.");
   }
   const scheduledClasses = courses.flatMap(course =>
-    (course.schedule && course.schedule[todayName] || []).map(slot => ({ course, slot }))
+    (course.schedule && course.schedule[dayName] || []).map(slot => ({ course, slot }))
   );
   if (!scheduledClasses.length) return;
 
   const dailyMarks = JSON.parse(localStorage.getItem('daily_marks_v41')) || {};
   scheduledClasses.forEach(({ course, slot }) => {
-    dailyMarks[`${todayStr}_${course.id}_${slot.start}`] = 'present';
+    dailyMarks[`${dateStr}_${course.id}_${slot.start}`] = 'present';
   });
   localStorage.setItem('daily_marks_v41', JSON.stringify(dailyMarks));
-  checkAndAutoMarkDay();
+  checkAndAutoMarkDay(dateStr);
   saveToDatabase();
   renderUI();
 }
@@ -1359,7 +1462,13 @@ async function deleteEvent(id) {
 function changeDay(dayName) { 
   if (isEditingTimetable) inlineEditSchedules[currentSelectedDay] = inlineEditSchedule;
   currentSelectedDay = dayName; 
+  if (dayName === getTodayString()) {
+    selectedAttendanceDate = getTodayDateString();
+  } else if (getDateDayName(selectedAttendanceDate) !== dayName) {
+    selectedAttendanceDate = '';
+  }
   if (isEditingTimetable) inlineEditSchedule = inlineEditSchedules[dayName] || getScheduleForDay(dayName);
+  updateHolidayButton();
   renderUI(); 
 }
 
@@ -1396,6 +1505,12 @@ function renderUI() {
 
   const timeContainer = document.getElementById('timetableContainer');
   const editBtn = document.getElementById('editTimetableBtn');
+  const todayStr = getTodayDateString();
+  const activeEditDate = getActiveAttendanceDate();
+  const datePicker = document.getElementById('timetableDatePicker');
+  if (datePicker && document.activeElement !== datePicker) {
+    datePicker.value = activeEditDate || todayStr;
+  }
   
   if (isEditingTimetable) {
       editBtn.innerText = '💾';
@@ -1425,16 +1540,28 @@ function renderUI() {
       editBtn.innerText = '✏️';
       timeContainer.className = 'timetable-list';
 
-      const isToday = getTodayString() === currentSelectedDay;
+      const isToday = activeEditDate === todayStr;
       const isSunday = currentSelectedDay === 'Sunday';
-      const isDeclaredHoliday = isToday && isTodayHoliday();
+      const isDeclaredHoliday = Boolean(activeEditDate) && isDateHoliday(activeEditDate);
+      const isCustomDate = Boolean(activeEditDate) && activeEditDate !== todayStr;
+      const dateBannerHtml = isCustomDate ? (() => {
+        const pretty = new Date(`${activeEditDate}T00:00:00`).toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' });
+        const outsideNote = activeEditDate > todayStr
+          ? ' (Future date — counts once it arrives)'
+          : (academicCalendar?.startDate && activeEditDate < academicCalendar.startDate)
+            ? ' (Before semester start date)'
+            : (academicCalendar?.endDate && activeEditDate > academicCalendar.endDate)
+              ? ' (After semester end date)'
+              : '';
+        return `<div class="editing-date-banner"><span>📅 Editing attendance for <strong>${escapeEventText(pretty)}</strong>${escapeEventText(outsideNote)}</span><button type="button" onclick="selectAttendanceDate(getTodayDateString())">Back to Today</button></div>`;
+      })() : '';
       
       const now = new Date(); 
       const currentTime = `${now.getHours().toString().padStart(2, '0')}:${now.getMinutes().toString().padStart(2, '0')}`;
 
       if (isSunday || isDeclaredHoliday) {
-        const holidayMsg = isSunday ? 'SUNDAY IS A HOLIDAY' : 'TODAY IS A HOLIDAY';
-        timeContainer.innerHTML = `<div class="holiday-banner"><p style="color:var(--absent-btn); font-size:1.15rem; font-weight:800;">🏖️ ${holidayMsg}</p></div>`;
+        const holidayMsg = isSunday ? 'SUNDAY IS A HOLIDAY' : (isToday ? 'TODAY IS A HOLIDAY' : `${activeEditDate} IS A HOLIDAY`);
+        timeContainer.innerHTML = `${dateBannerHtml}<div class="holiday-banner"><p style="color:var(--absent-btn); font-size:1.15rem; font-weight:800;">🏖️ ${escapeEventText(holidayMsg)}</p></div>`;
       } else {
         let todaysClasses = [];
         courses.forEach(c => { 
@@ -1446,19 +1573,22 @@ function renderUI() {
         });
         
         if (todaysClasses.length === 0) {
-          timeContainer.innerHTML = `<p style="color:var(--text-sub); text-align:center; padding:25px;">No classes scheduled for ${currentSelectedDay}.</p>`;
+          timeContainer.innerHTML = `${dateBannerHtml}<p style="color:var(--text-sub); text-align:center; padding:25px;">No classes scheduled for ${currentSelectedDay}.</p>`;
         } else {
           todaysClasses.sort((a, b) => a.start.localeCompare(b.start));
-          let html = '';
-          const todayStr = getTodayDateString();
-          const markingStoppedToday = isToday && isAttendanceMarkingStopped(todayStr);
-          if (markingStoppedToday) {
+          let html = dateBannerHtml;
+          const markingStoppedOnDate = Boolean(activeEditDate) && isAttendanceMarkingStopped(activeEditDate);
+          const dailyMarks = JSON.parse(localStorage.getItem('daily_marks_v41')) || {};
+          const isFullDayMarked = Boolean(activeEditDate) && markedDates.includes(activeEditDate);
+          if (markingStoppedOnDate) {
             html += `<div class="marking-paused-banner">⏸️ Attendance marking stopped from ${escapeEventText(attendanceStoppedDate)} for ${escapeEventText(currentSemester)}. Tap <strong>Start Marking Attendance</strong> to resume.</div>`;
-          } else if (isToday) {
-            const dailyMarks = JSON.parse(localStorage.getItem('daily_marks_v41')) || {};
-            const presentCount = todaysClasses.filter(cls => dailyMarks[`${todayStr}_${cls.id}_${cls.start}`] === 'present').length;
+          } else if (activeEditDate) {
+            const presentCount = todaysClasses.filter(cls => {
+              const m = dailyMarks[`${activeEditDate}_${cls.id}_${cls.start}`];
+              return m === 'present' || (!m && isFullDayMarked);
+            }).length;
             const allClassesPresent = presentCount === todaysClasses.length;
-            html += `<div class="timetable-bulk-action"><span>${presentCount} of ${todaysClasses.length} classes marked present</span><button type="button" onclick="markAllClassesPresent()" ${allClassesPresent ? 'disabled' : ''}>${allClassesPresent ? 'All present ✓' : '✓ Mark all present'}</button></div>`;
+            html += `<div class="timetable-bulk-action"><span>${presentCount} of ${todaysClasses.length} classes marked present</span><button type="button" data-date="${escapeEventAttribute(activeEditDate)}" onclick="markAllClassesPresent(this.dataset.date)" ${allClassesPresent ? 'disabled' : ''}>${allClassesPresent ? 'All present ✓' : '✓ Mark all present'}</button></div>`;
           }
 
           todaysClasses.forEach(cls => {
@@ -1468,39 +1598,47 @@ function renderUI() {
             let noteHtml = '';
             const safeCourseId = Number(cls.id);
             const safeSlotStart = escapeEventAttribute(cls.start);
+            const safeDateAttr = escapeEventAttribute(activeEditDate);
             const metaText = [cls.room, cls.professor].filter(Boolean).join(' · ');
             const metaHtml = metaText ? `<div class="timeline-meta">${escapeEventText(metaText)}</div>` : '';
 
-            if (isToday) {
-              let slotKey = `${todayStr}_${cls.id}_${cls.start}`;
+            if (activeEditDate) {
+              let slotKey = `${activeEditDate}_${cls.id}_${cls.start}`;
               let existingNote = classNotes[slotKey] || '';
-              if (existingNote || !markingStoppedToday) {
-                noteHtml = `<div class="timeline-note-row">${existingNote ? `<div class="timeline-note-box">📝 ${escapeEventText(existingNote)}</div>` : ''}<button type="button" class="btn-slot-note" data-course-id="${safeCourseId}" data-slot-start="${safeSlotStart}" onclick="editSlotNote(Number(this.dataset.courseId), this.dataset.slotStart)">${existingNote ? '✏️ Edit note' : '📝 Note'}</button></div>`;
+              if (existingNote || !markingStoppedOnDate) {
+                noteHtml = `<div class="timeline-note-row">${existingNote ? `<div class="timeline-note-box">📝 ${escapeEventText(existingNote)}</div>` : ''}<button type="button" class="btn-slot-note" data-course-id="${safeCourseId}" data-slot-start="${safeSlotStart}" data-date="${safeDateAttr}" onclick="editSlotNote(Number(this.dataset.courseId), this.dataset.slotStart, this.dataset.date)">${existingNote ? '✏️ Edit note' : '📝 Note'}</button></div>`;
               }
             }
 
-            if (isToday && !markingStoppedToday) { 
-              if (currentTime >= cls.start && currentTime <= cls.end) {
-                status = 'active'; 
-                indicator = '<span class="live-dot-small"></span>';
-              } else if (currentTime > cls.end) {
-                status = 'past'; 
+            if (activeEditDate && !markingStoppedOnDate) { 
+              if (isToday) {
+                if (currentTime >= cls.start && currentTime <= cls.end) {
+                  status = 'active'; 
+                  indicator = '<span class="live-dot-small"></span>';
+                } else if (currentTime > cls.end) {
+                  status = 'past'; 
+                } else {
+                  status = 'upcoming';
+                }
+              } else if (activeEditDate < todayStr) {
+                status = 'past';
               } else {
                 status = 'upcoming';
               }
               
-              let slotKey = `${todayStr}_${cls.id}_${cls.start}`;
-              let dailyMarks = JSON.parse(localStorage.getItem('daily_marks_v41')) || {};
-              let mark = dailyMarks[slotKey];
-              let presActive = mark === 'present' ? 'selected' : '';
-              let absActive = mark === 'absent' ? 'selected' : '';
-              let cancelActive = mark === 'cancelled' ? 'selected' : '';
+              let slotKey = `${activeEditDate}_${cls.id}_${cls.start}`;
+              let rawMark = dailyMarks[slotKey];
+              let effectiveMark = rawMark || (isFullDayMarked ? 'present' : (activeEditDate < todayStr ? 'absent' : ''));
+              let presActive = effectiveMark === 'present' ? 'selected' : '';
+              let absActive = effectiveMark === 'absent' ? 'selected' : '';
+              let cancelActive = effectiveMark === 'cancelled' ? 'selected' : '';
+              const autoAbsentLabel = (!rawMark && !isFullDayMarked && activeEditDate < todayStr) ? ' (Auto)' : '';
               
               inlineActions = `
               <div class="timeline-actions">
-                 <button class="btn-card-action btn-present-slot ${presActive}" aria-pressed="${mark === 'present'}" data-course-id="${safeCourseId}" data-slot-start="${safeSlotStart}" data-status="present" onclick="toggleSlotAttendance(Number(this.dataset.courseId), this.dataset.slotStart, this.dataset.status)">Present</button>
-                 <button class="btn-card-action btn-absent-slot ${absActive}" aria-pressed="${mark === 'absent'}" data-course-id="${safeCourseId}" data-slot-start="${safeSlotStart}" data-status="absent" onclick="toggleSlotAttendance(Number(this.dataset.courseId), this.dataset.slotStart, this.dataset.status)">Absent</button>
-                 <button class="btn-card-action btn-cancel-slot ${cancelActive}" aria-pressed="${mark === 'cancelled'}" data-course-id="${safeCourseId}" data-slot-start="${safeSlotStart}" data-status="cancelled" onclick="toggleSlotAttendance(Number(this.dataset.courseId), this.dataset.slotStart, this.dataset.status)">${mark === 'cancelled' ? 'Cancelled · undo' : 'Cancelled'}</button>
+                 <button class="btn-card-action btn-present-slot ${presActive}" aria-pressed="${effectiveMark === 'present'}" data-course-id="${safeCourseId}" data-slot-start="${safeSlotStart}" data-date="${safeDateAttr}" data-status="present" onclick="toggleSlotAttendance(Number(this.dataset.courseId), this.dataset.slotStart, this.dataset.status, this.dataset.date)">Present</button>
+                 <button class="btn-card-action btn-absent-slot ${absActive}" aria-pressed="${effectiveMark === 'absent'}" data-course-id="${safeCourseId}" data-slot-start="${safeSlotStart}" data-date="${safeDateAttr}" data-status="absent" onclick="toggleSlotAttendance(Number(this.dataset.courseId), this.dataset.slotStart, this.dataset.status, this.dataset.date)">Absent${autoAbsentLabel}</button>
+                 <button class="btn-card-action btn-cancel-slot ${cancelActive}" aria-pressed="${effectiveMark === 'cancelled'}" data-course-id="${safeCourseId}" data-slot-start="${safeSlotStart}" data-date="${safeDateAttr}" data-status="cancelled" onclick="toggleSlotAttendance(Number(this.dataset.courseId), this.dataset.slotStart, this.dataset.status, this.dataset.date)">${effectiveMark === 'cancelled' ? 'Cancelled · undo' : 'Cancelled'}</button>
               </div>`;
             }
 
@@ -2601,10 +2739,10 @@ async function logoutUser() {
 // ==========================================
 let activeSlotNoteKey = '';
 
-function editSlotNote(courseId, slotStart) {
+function editSlotNote(courseId, slotStart, targetDateStr = '') {
   if (!requireSignedIn()) return;
   const courseName = courses.find(c => String(c.id) === String(courseId))?.name || 'Course';
-  const dateStr = getTodayDateString();
+  const dateStr = targetDateStr || getActiveAttendanceDate() || getTodayDateString();
   const slotKey = `${dateStr}_${courseId}_${slotStart}`;
   activeSlotNoteKey = slotKey;
   const current = classNotes[slotKey] || '';

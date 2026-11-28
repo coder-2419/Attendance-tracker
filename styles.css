@@ -1545,6 +1545,47 @@ body.dark-mode .heatmap-cell[data-level="holiday"] { background: #27272a; border
   font-size: 0.85rem;
 }
 
+.timetable-date-picker {
+  padding: 6px 10px;
+  border-radius: 9px;
+  border: 1px solid var(--border-color);
+  background: var(--card-bg);
+  color: var(--text-main);
+  font-family: inherit;
+  font-size: 0.82rem;
+  font-weight: 700;
+  min-height: 36px;
+  cursor: pointer;
+}
+body.dark-mode .timetable-date-picker {
+  color-scheme: dark;
+}
+.editing-date-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 10px 12px;
+  margin-bottom: 10px;
+  border-radius: 10px;
+  background: var(--bg-color);
+  border: 1px solid var(--border-color);
+  font-size: 0.85rem;
+  font-weight: 700;
+  color: var(--text-main);
+}
+.editing-date-banner button {
+  padding: 6px 11px;
+  border-radius: 8px;
+  border: 1px solid var(--border-color);
+  background: var(--card-bg);
+  color: var(--text-main);
+  font-size: 0.8rem;
+  font-weight: 800;
+  cursor: pointer;
+}
+
 /* ========================================================
    NOTIFICATIONS
    ======================================================== */

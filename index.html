@@ -37,7 +37,7 @@
   <script src="https://www.gstatic.com/firebasejs/10.8.0/firebase-auth-compat.js"></script>
   <script src="https://www.gstatic.com/firebasejs/10.8.0/firebase-firestore-compat.js"></script>
 
-  <link rel="stylesheet" href="styles.css?v=69">
+  <link rel="stylesheet" href="styles.css?v=70">
   <link rel="manifest" href="manifest.json">
   <meta name="theme-color" content="#ffffff">
 </head>
@@ -165,6 +165,7 @@
         <h3 id="timetableHeaderTitle">Daily Timetable</h3>
         <div class="schedule-header-actions" style="display:flex; gap:10px; align-items:center; flex-wrap:wrap; justify-content:flex-end;">
           <button id="editTimetableBtn" onclick="toggleTimetableEdit()" style="background:none; border:none; font-size:1.3rem; cursor:pointer;" title="Edit Timetable">✏️</button>
+          <input type="date" id="timetableDatePicker" class="timetable-date-picker" aria-label="Select date to edit attendance" title="Edit attendance for any date" onchange="selectAttendanceDate(this.value)">
           <button id="holidayBtn" class="holiday-btn" onclick="toggleHoliday()">Mark Today Holiday</button>
           <button id="toggleMarkingBtn" class="holiday-btn marking-toggle-btn" onclick="toggleSemesterAttendanceMarking()" aria-pressed="false">Stop Marking Attendance</button>
         </div>
@@ -198,6 +199,6 @@
     </button>
   </nav>
 
-  <script src="script.js?v=74"></script>
+  <script src="script.js?v=76"></script>
 </body>
 </html>

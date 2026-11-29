@@ -197,6 +197,16 @@ function applyUserDataToApp(data) {
     events = data.events;
     localStorage.setItem(EVENTS_KEY, JSON.stringify(events));
   }
+  if ('profilePic' in data && currentUser) {
+    const picKey = getProfilePicStorageKey();
+    if (typeof data.profilePic === 'string' && data.profilePic.startsWith('data:image/')) {
+      localStorage.setItem(picKey, data.profilePic);
+    } else if (data.profilePic === null || data.profilePic === '') {
+      localStorage.removeItem(picKey);
+      localStorage.removeItem(getProfilePicRawStorageKey());
+      localStorage.removeItem(`${picKey}_pos`);
+    }
+  }
 
   localStorage.setItem(DB_KEY, JSON.stringify(courses));
   localStorage.setItem(HISTORY_KEY, JSON.stringify(historyLog));
@@ -616,7 +626,8 @@ function saveToDatabase() {
       currentSemester: currentSemester,
       defaultTimetable: JSON.parse(localStorage.getItem(CUSTOM_DEFAULT_SCHEDULE_KEY) || '{}'),
       manualHolidays: getManualHolidayOverrides(),
-      events: events
+      events: events,
+      profilePic: getCustomProfilePic() || null
     }));
     const serializedSnapshot = JSON.stringify(snapshot);
     const payload = {
@@ -1643,6 +1654,7 @@ function renderUI() {
   courseSection.style.setProperty('display', currentTab === 'courses' ? 'flex' : 'none', 'important');
   eventsSection.style.setProperty('display', currentTab === 'events' ? 'flex' : 'none', 'important');
   if (settingsSection) settingsSection.style.setProperty('display', currentTab === 'settings' ? 'flex' : 'none', 'important');
+  if (currentTab === 'settings' && document.getElementById('settingsHub')?.style.display !== 'none') renderSettingsHub();
   if (currentTab === 'events') renderEvents();
   
   if (currentTab === 'courses') {
@@ -2007,59 +2019,295 @@ function getProfilePicStorageKey() {
   return `attendance_profile_pic_v1_${currentUser?.uid || 'guest'}`;
 }
 
+function getProfilePicRawStorageKey() {
+  return `${getProfilePicStorageKey()}_raw`;
+}
+
 function getCustomProfilePic() {
   try { return localStorage.getItem(getProfilePicStorageKey()) || ''; }
   catch { return ''; }
 }
 
-function getProfilePicPosition() {
+function getCustomProfileRawPic() {
+  try { return localStorage.getItem(getProfilePicRawStorageKey()) || getCustomProfilePic(); }
+  catch { return getCustomProfilePic(); }
+}
+
+function getSavedCropParams() {
   try {
     const raw = JSON.parse(localStorage.getItem(`${getProfilePicStorageKey()}_pos`) || '{}');
     return {
-      x: Math.min(100, Math.max(0, Number.isFinite(Number(raw.x)) ? Number(raw.x) : 50)),
-      y: Math.min(100, Math.max(0, Number.isFinite(Number(raw.y)) ? Number(raw.y) : 50)),
-      zoom: Math.min(2.4, Math.max(1, Number.isFinite(Number(raw.zoom)) ? Number(raw.zoom) : 1))
+      txRatio: Number.isFinite(Number(raw.txRatio)) ? Number(raw.txRatio) : 0,
+      tyRatio: Number.isFinite(Number(raw.tyRatio)) ? Number(raw.tyRatio) : 0,
+      zoom: Math.min(3.5, Math.max(1, Number.isFinite(Number(raw.zoom)) ? Number(raw.zoom) : 1))
     };
   } catch {
-    return { x: 50, y: 50, zoom: 1 };
+    return { txRatio: 0, tyRatio: 0, zoom: 1 };
   }
 }
 
-function getAvatarImgStyle() {
-  const pos = getProfilePicPosition();
-  return `object-position:${pos.x}% ${pos.y}%; transform:scale(${pos.zoom}); transform-origin:${pos.x}% ${pos.y}%;`;
+let igCropState = null;
+const IG_CROP_VIEWPORT = 250;
+
+function clampIgCropState(state) {
+  if (!state || !state.img) return;
+  const vp = IG_CROP_VIEWPORT;
+  state.zoom = Math.min(3.5, Math.max(1, state.zoom));
+  const baseScale = Math.max(vp / state.img.width, vp / state.img.height);
+  const scale = baseScale * state.zoom;
+  const drawW = state.img.width * scale;
+  const drawH = state.img.height * scale;
+  const maxTx = Math.max(0, (drawW - vp) / 2);
+  const maxTy = Math.max(0, (drawH - vp) / 2);
+  state.tx = Math.min(maxTx, Math.max(-maxTx, state.tx));
+  state.ty = Math.min(maxTy, Math.max(-maxTy, state.ty));
+  return { scale, drawW, drawH };
 }
 
-function updateProfilePicPosition(axis, value) {
-  const pos = getProfilePicPosition();
-  pos[axis] = Number(value);
-  localStorage.setItem(`${getProfilePicStorageKey()}_pos`, JSON.stringify(pos));
-  const styleStr = getAvatarImgStyle();
-  document.querySelectorAll('.ig-avatar-preview, .mochy-id-avatar').forEach(el => {
-    if (el.tagName === 'IMG') el.setAttribute('style', styleStr);
+function drawIgCropCanvas() {
+  const canvas = document.getElementById('igCropCanvas');
+  if (!canvas || !igCropState?.img) return;
+  const dpr = Math.min(2, window.devicePixelRatio || 1);
+  const vp = IG_CROP_VIEWPORT;
+  if (canvas.width !== vp * dpr) {
+    canvas.width = vp * dpr;
+    canvas.height = vp * dpr;
+  }
+  const ctx = canvas.getContext('2d');
+  ctx.save();
+  ctx.scale(dpr, dpr);
+  ctx.clearRect(0, 0, vp, vp);
+
+  const { drawW, drawH } = clampIgCropState(igCropState);
+  const imgX = vp / 2 + igCropState.tx - drawW / 2;
+  const imgY = vp / 2 + igCropState.ty - drawH / 2;
+  ctx.drawImage(igCropState.img, imgX, imgY, drawW, drawH);
+
+  const radius = vp / 2 - 4;
+  ctx.fillStyle = 'rgba(0, 0, 0, 0.56)';
+  ctx.beginPath();
+  ctx.rect(0, 0, vp, vp);
+  ctx.arc(vp / 2, vp / 2, radius, 0, Math.PI * 2, true);
+  ctx.fill('evenodd');
+
+  // Circular frame & Instagram-style 3x3 alignment grid clipped to the circle.
+  ctx.save();
+  ctx.beginPath();
+  ctx.arc(vp / 2, vp / 2, radius, 0, Math.PI * 2);
+  ctx.clip();
+  ctx.strokeStyle = igCropState.active ? 'rgba(255, 255, 255, 0.8)' : 'rgba(255, 255, 255, 0.45)';
+  ctx.lineWidth = 1;
+  const left = vp / 2 - radius;
+  const span = radius * 2;
+  for (let i = 1; i <= 2; i++) {
+    const pos = left + (span * i) / 3;
+    ctx.beginPath();
+    ctx.moveTo(pos, left);
+    ctx.lineTo(pos, left + span);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(left, pos);
+    ctx.lineTo(left + span, pos);
+    ctx.stroke();
+  }
+  ctx.restore();
+
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.9)';
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.arc(vp / 2, vp / 2, radius, 0, Math.PI * 2);
+  ctx.stroke();
+  ctx.restore();
+
+  const zoomSlider = document.getElementById('igZoomSlider');
+  if (zoomSlider) zoomSlider.value = String(igCropState.zoom);
+}
+
+function setIgCropZoom(nextZoom, anchorX = IG_CROP_VIEWPORT / 2, anchorY = IG_CROP_VIEWPORT / 2) {
+  if (!igCropState?.img) return;
+  const vp = IG_CROP_VIEWPORT;
+  const oldZoom = igCropState.zoom;
+  const clampedZoom = Math.min(3.5, Math.max(1, Number(nextZoom)));
+  const ratio = clampedZoom / oldZoom;
+  const dx = anchorX - vp / 2;
+  const dy = anchorY - vp / 2;
+  igCropState.tx = dx - (dx - igCropState.tx) * ratio;
+  igCropState.ty = dy - (dy - igCropState.ty) * ratio;
+  igCropState.zoom = clampedZoom;
+  drawIgCropCanvas();
+}
+
+function bindInstagramCropGestures(stageEl) {
+  if (!stageEl || stageEl.dataset.gesturesBound === 'true') return;
+  stageEl.dataset.gesturesBound = 'true';
+  let dragging = false;
+  let lastX = 0;
+  let lastY = 0;
+  let pinchDist = 0;
+  let pinchMid = { x: IG_CROP_VIEWPORT / 2, y: IG_CROP_VIEWPORT / 2 };
+
+  const localPoint = (clientX, clientY) => {
+    const rect = stageEl.getBoundingClientRect();
+    return {
+      x: ((clientX - rect.left) / Math.max(1, rect.width)) * IG_CROP_VIEWPORT,
+      y: ((clientY - rect.top) / Math.max(1, rect.height)) * IG_CROP_VIEWPORT
+    };
+  };
+
+  stageEl.addEventListener('pointerdown', e => {
+    if (e.pointerType === 'touch' || !igCropState) return;
+    dragging = true;
+    igCropState.active = true;
+    stageEl.setPointerCapture?.(e.pointerId);
+    lastX = e.clientX;
+    lastY = e.clientY;
+    drawIgCropCanvas();
   });
+
+  stageEl.addEventListener('pointermove', e => {
+    if (!dragging || e.pointerType === 'touch' || !igCropState) return;
+    const scaleFactor = IG_CROP_VIEWPORT / Math.max(1, stageEl.getBoundingClientRect().width);
+    igCropState.tx += (e.clientX - lastX) * scaleFactor;
+    igCropState.ty += (e.clientY - lastY) * scaleFactor;
+    lastX = e.clientX;
+    lastY = e.clientY;
+    drawIgCropCanvas();
+  });
+
+  const endPointer = () => {
+    if (!igCropState) return;
+    dragging = false;
+    igCropState.active = false;
+    drawIgCropCanvas();
+  };
+  stageEl.addEventListener('pointerup', endPointer);
+  stageEl.addEventListener('pointercancel', endPointer);
+
+  stageEl.addEventListener('touchstart', e => {
+    if (!igCropState) return;
+    igCropState.active = true;
+    if (e.touches.length === 1) {
+      dragging = true;
+      pinchDist = 0;
+      lastX = e.touches[0].clientX;
+      lastY = e.touches[0].clientY;
+    } else if (e.touches.length >= 2) {
+      dragging = false;
+      pinchDist = Math.hypot(
+        e.touches[0].clientX - e.touches[1].clientX,
+        e.touches[0].clientY - e.touches[1].clientY
+      );
+      pinchMid = localPoint(
+        (e.touches[0].clientX + e.touches[1].clientX) / 2,
+        (e.touches[0].clientY + e.touches[1].clientY) / 2
+      );
+    }
+    drawIgCropCanvas();
+  }, { passive: false });
+
+  stageEl.addEventListener('touchmove', e => {
+    if (!igCropState) return;
+    e.preventDefault();
+    if (e.touches.length >= 2) {
+      const dist = Math.hypot(
+        e.touches[0].clientX - e.touches[1].clientX,
+        e.touches[0].clientY - e.touches[1].clientY
+      );
+      const mid = localPoint(
+        (e.touches[0].clientX + e.touches[1].clientX) / 2,
+        (e.touches[0].clientY + e.touches[1].clientY) / 2
+      );
+      if (pinchDist > 0) {
+        igCropState.tx += mid.x - pinchMid.x;
+        igCropState.ty += mid.y - pinchMid.y;
+        setIgCropZoom(igCropState.zoom * (dist / pinchDist), mid.x, mid.y);
+      }
+      pinchDist = dist;
+      pinchMid = mid;
+    } else if (e.touches.length === 1 && dragging) {
+      const scaleFactor = IG_CROP_VIEWPORT / Math.max(1, stageEl.getBoundingClientRect().width);
+      igCropState.tx += (e.touches[0].clientX - lastX) * scaleFactor;
+      igCropState.ty += (e.touches[0].clientY - lastY) * scaleFactor;
+      lastX = e.touches[0].clientX;
+      lastY = e.touches[0].clientY;
+      drawIgCropCanvas();
+    }
+  }, { passive: false });
+
+  stageEl.addEventListener('touchend', e => {
+    if (!igCropState) return;
+    if (e.touches.length === 1) {
+      dragging = true;
+      pinchDist = 0;
+      lastX = e.touches[0].clientX;
+      lastY = e.touches[0].clientY;
+    } else if (e.touches.length === 0) {
+      dragging = false;
+      pinchDist = 0;
+      igCropState.active = false;
+      drawIgCropCanvas();
+    }
+  });
+
+  stageEl.addEventListener('wheel', e => {
+    if (!igCropState) return;
+    e.preventDefault();
+    const pt = localPoint(e.clientX, e.clientY);
+    setIgCropZoom(igCropState.zoom + (e.deltaY < 0 ? 0.14 : -0.14), pt.x, pt.y);
+  }, { passive: false });
+}
+
+function saveCroppedProfilePic() {
+  if (!igCropState?.img) return;
+  const vp = IG_CROP_VIEWPORT;
+  const { drawW, drawH } = clampIgCropState(igCropState);
+  const outSize = 360;
+  const ratio = outSize / vp;
+  const outCanvas = document.createElement('canvas');
+  outCanvas.width = outSize;
+  outCanvas.height = outSize;
+  const ctx = outCanvas.getContext('2d');
+  const drawX = (vp / 2 + igCropState.tx - drawW / 2) * ratio;
+  const drawY = (vp / 2 + igCropState.ty - drawH / 2) * ratio;
+  ctx.drawImage(igCropState.img, drawX, drawY, drawW * ratio, drawH * ratio);
+
+  try {
+    if (igCropState.rawDataUrl) {
+      localStorage.setItem(getProfilePicRawStorageKey(), igCropState.rawDataUrl);
+    }
+    localStorage.setItem(`${getProfilePicStorageKey()}_pos`, JSON.stringify({
+      txRatio: igCropState.tx / vp,
+      tyRatio: igCropState.ty / vp,
+      zoom: igCropState.zoom
+    }));
+  } catch {
+    localStorage.removeItem(getProfilePicRawStorageKey());
+  }
+  localStorage.setItem(getProfilePicStorageKey(), outCanvas.toDataURL('image/jpeg', 0.88));
+  saveToDatabase();
+  renderSettingsHub();
+  openProfilePicModal('view');
 }
 
 function handleProfilePicUpload(file) {
-  if (!file || !file.type.startsWith('image/')) return;
+  if (!file) return;
+  if (!file.type.startsWith('image/') && !/\.(png|jpe?g|webp|gif|bmp|avif|heic|heif)$/i.test(file.name || '')) {
+    return alert('Please choose an image file (JPG, PNG, WEBP, GIF).');
+  }
   const objectUrl = URL.createObjectURL(file);
   const img = new Image();
   img.onload = () => {
     try {
-      const size = 320;
+      const maxDim = 900;
+      const w = img.naturalWidth || img.width;
+      const h = img.naturalHeight || img.height;
+      const scale = Math.min(1, maxDim / Math.max(w, h));
       const canvas = document.createElement('canvas');
-      canvas.width = size;
-      canvas.height = size;
-      const ctx = canvas.getContext('2d');
-      const minSide = Math.min(img.naturalWidth || img.width, img.naturalHeight || img.height);
-      const sx = ((img.naturalWidth || img.width) - minSide) / 2;
-      const sy = ((img.naturalHeight || img.height) - minSide) / 2;
-      ctx.drawImage(img, sx, sy, minSide, minSide, 0, 0, size, size);
-      localStorage.setItem(getProfilePicStorageKey(), canvas.toDataURL('image/jpeg', 0.88));
-      renderSettingsHub();
-      if (document.getElementById('modalContent')?.classList.contains('ig-avatar-modal')) {
-        openProfilePicModal();
-      }
+      canvas.width = Math.max(1, Math.round(w * scale));
+      canvas.height = Math.max(1, Math.round(h * scale));
+      canvas.getContext('2d').drawImage(img, 0, 0, canvas.width, canvas.height);
+      const rawDataUrl = canvas.toDataURL('image/jpeg', 0.84);
+      openProfilePicModal('crop', rawDataUrl, true);
     } finally {
       URL.revokeObjectURL(objectUrl);
     }
@@ -2072,42 +2320,94 @@ function handleProfilePicUpload(file) {
 }
 
 function clearProfilePic() {
+  igCropState = null;
   localStorage.removeItem(getProfilePicStorageKey());
+  localStorage.removeItem(getProfilePicRawStorageKey());
   localStorage.removeItem(`${getProfilePicStorageKey()}_pos`);
+  saveToDatabase();
   renderSettingsHub();
   if (document.getElementById('modalContent')?.classList.contains('ig-avatar-modal')) {
-    openProfilePicModal();
+    openProfilePicModal('view');
   }
 }
 
-function openProfilePicModal() {
+function openProfilePicModal(mode = 'view', overrideRawUrl = '', resetCrop = false) {
   if (!requireSignedIn()) return;
   const rawName = currentUser?.displayName || 'Student';
   const displayName = rawName.trim() || 'Student';
   const customPic = getCustomProfilePic();
-  const pos = getProfilePicPosition();
+  const rawSource = overrideRawUrl || getCustomProfileRawPic();
   const modalOverlay = document.getElementById('modalOverlay');
   const modalContent = document.getElementById('modalContent');
   modalContent.className = 'modal-content ig-avatar-modal';
-  const previewHtml = customPic
-    ? `<img class="ig-avatar-preview" src="${escapeEventAttribute(customPic)}" alt="${escapeEventAttribute(displayName)}" style="${getAvatarImgStyle()}">`
-    : `<div class="ig-avatar-preview" aria-hidden="true">${escapeEventText(displayName.charAt(0).toUpperCase())}</div>`;
 
-  const positionControlsHtml = customPic ? `
-    <div class="ig-pos-controls">
-      <label class="ig-pos-row"><span>Horizontal</span><input type="range" min="0" max="100" value="${pos.x}" oninput="updateProfilePicPosition('x', this.value)"></label>
-      <label class="ig-pos-row"><span>Vertical</span><input type="range" min="0" max="100" value="${pos.y}" oninput="updateProfilePicPosition('y', this.value)"></label>
-      <label class="ig-pos-row"><span>Zoom</span><input type="range" min="1" max="2.4" step="0.05" value="${pos.zoom}" oninput="updateProfilePicPosition('zoom', this.value)"></label>
-    </div>` : '';
+  if (mode === 'crop' && rawSource) {
+    modalContent.innerHTML = `
+      <button class="close-btn" onclick="forceCloseModal()" aria-label="Close">×</button>
+      <h2 style="font-size:1.1rem; margin-bottom:2px;">Move &amp; Scale</h2>
+      <p class="ig-crop-hint" style="margin-bottom:0;">Drag to reposition · Pinch or scroll to zoom</p>
+      <div class="ig-crop-stage" id="igCropStage">
+        <canvas id="igCropCanvas" width="250" height="250"></canvas>
+      </div>
+      <div class="ig-zoom-bar">
+        <span>Zoom</span>
+        <input id="igZoomSlider" type="range" min="1" max="3.5" step="0.05" value="1" oninput="setIgCropZoom(this.value)">
+      </div>
+      <div class="ig-avatar-actions">
+        <button type="button" class="ig-btn-primary" onclick="saveCroppedProfilePic()">Save Photo</button>
+        <button type="button" onclick="openProfilePicModal('view')">Cancel</button>
+      </div>`;
+    modalOverlay.classList.add('active');
+    document.body.classList.add('scroll-locked');
+
+    const cropImg = new Image();
+    cropImg.onload = () => {
+      const saved = resetCrop ? { txRatio: 0, tyRatio: 0, zoom: 1 } : getSavedCropParams();
+      igCropState = {
+        img: cropImg,
+        rawDataUrl: rawSource,
+        zoom: saved.zoom,
+        tx: saved.txRatio * IG_CROP_VIEWPORT,
+        ty: saved.tyRatio * IG_CROP_VIEWPORT,
+        active: false
+      };
+      drawIgCropCanvas();
+      bindInstagramCropGestures(document.getElementById('igCropStage'));
+    };
+    cropImg.src = rawSource;
+    return;
+  }
+
+  if (mode === 'source') {
+    igCropState = null;
+    modalContent.innerHTML = `
+      <button class="close-btn" onclick="forceCloseModal()" aria-label="Close">×</button>
+      <h2 style="font-size:1.1rem; margin-bottom:4px;">Choose Photo Source</h2>
+      <p style="font-size:0.82rem; color:var(--text-sub); margin:0 0 16px;">Pick where you want to upload your profile picture from.</p>
+      <div class="ig-avatar-actions">
+        <button type="button" class="ig-btn-primary" onclick="document.getElementById('profilePicInputFiles')?.click()">📁 Files / Google Drive / Browse</button>
+        <button type="button" onclick="document.getElementById('profilePicInputGallery')?.click()">🖼️ Gallery / Google Photos</button>
+        <button type="button" onclick="document.getElementById('profilePicInputCamera')?.click()">📷 Take Photo (Camera)</button>
+        <button type="button" onclick="openProfilePicModal('view')">Cancel</button>
+      </div>`;
+    modalOverlay.classList.add('active');
+    document.body.classList.add('scroll-locked');
+    return;
+  }
+
+  igCropState = null;
+  const previewHtml = customPic
+    ? `<img class="ig-avatar-preview" src="${escapeEventAttribute(customPic)}" alt="${escapeEventAttribute(displayName)}">`
+    : `<div class="ig-avatar-preview" aria-hidden="true">${escapeEventText(displayName.charAt(0).toUpperCase())}</div>`;
 
   modalContent.innerHTML = `
     <button class="close-btn" onclick="forceCloseModal()" aria-label="Close">×</button>
     <h2 style="font-size:1.1rem; margin-bottom:2px;">Profile Picture</h2>
     <p style="font-size:0.8rem; color:var(--text-sub); margin:0;">${escapeEventText(displayName)}</p>
     <div class="ig-avatar-ring"><div class="ig-avatar-clip">${previewHtml}</div></div>
-    ${positionControlsHtml}
     <div class="ig-avatar-actions">
-      <button type="button" class="ig-btn-primary" onclick="document.getElementById('profilePicInput')?.click()">${customPic ? 'Change Photo' : 'Upload Photo'}</button>
+      <button type="button" class="ig-btn-primary" onclick="openProfilePicModal('source')">${customPic ? 'Change Photo' : 'Upload Photo'}</button>
+      ${customPic ? `<button type="button" onclick="openProfilePicModal('crop')">Adjust Position &amp; Zoom</button>` : ''}
       ${customPic ? `<button type="button" class="ig-btn-danger" onclick="clearProfilePic()">Remove Current Photo</button>` : ''}
       <button type="button" onclick="forceCloseModal()">Done</button>
     </div>`;
@@ -2144,10 +2444,12 @@ function renderSettingsHub() {
     : `${currentSemester}`;
   const customPic = getCustomProfilePic();
   const avatarInner = customPic
-    ? `<img class="mochy-id-avatar" src="${escapeEventAttribute(customPic)}" alt="${escapeEventAttribute(displayName)}" style="${getAvatarImgStyle()}">`
+    ? `<img class="mochy-id-avatar" src="${escapeEventAttribute(customPic)}" alt="${escapeEventAttribute(displayName)}">`
     : `<span class="mochy-id-avatar" aria-hidden="true">${escapeEventText(displayName.charAt(0).toUpperCase())}</span>`;
   const avatarHtml = `
-    <input type="file" id="profilePicInput" accept="image/*" style="display:none" onchange="handleProfilePicUpload(this.files[0])">
+    <input type="file" id="profilePicInputFiles" style="display:none" onchange="handleProfilePicUpload(this.files[0]); this.value='';">
+    <input type="file" id="profilePicInputGallery" accept="image/*" style="display:none" onchange="handleProfilePicUpload(this.files[0]); this.value='';">
+    <input type="file" id="profilePicInputCamera" accept="image/*" capture="user" style="display:none" onchange="handleProfilePicUpload(this.files[0]); this.value='';">
     <button type="button" class="mochy-avatar-btn" onclick="openProfilePicModal()" title="View or change profile photo" aria-label="View or change profile photo">
       <span class="mochy-avatar-clip">${avatarInner}</span>
       <span class="mochy-avatar-cam" aria-hidden="true">📷</span>

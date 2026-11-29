@@ -1,4 +1,4 @@
-const CACHE_NAME = 'attendance-tracker-v12';
+const CACHE_NAME = 'attendance-tracker-v22';
 const APP_SHELL = [
   './',
   './index.html',

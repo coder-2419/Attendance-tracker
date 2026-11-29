@@ -37,7 +37,7 @@
   <script src="https://www.gstatic.com/firebasejs/10.8.0/firebase-auth-compat.js"></script>
   <script src="https://www.gstatic.com/firebasejs/10.8.0/firebase-firestore-compat.js"></script>
 
-  <link rel="stylesheet" href="styles.css?v=72">
+  <link rel="stylesheet" href="styles.css?v=81">
   <link rel="manifest" href="manifest.json">
   <meta name="theme-color" content="#ffffff">
 </head>
@@ -49,28 +49,6 @@
     <div class="header-center"><h1>ATTENDANCE TRACKER</h1></div>
     <div class="header-right"><div id="liveClock" class="live-clock" style="cursor:pointer;" onclick="openModal('calendarMode')"></div></div>
   </header>
-
-  <!-- Settings screen -->
-  <div class="settings-overlay" id="settingsOverlay" aria-hidden="true">
-    <section class="settings-screen">
-      <header class="settings-header"><h2>Settings</h2><div class="theme-toggle-wrapper settings-theme-toggle" role="button" aria-label="Toggle dark mode" aria-pressed="false" tabindex="0" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();toggleDarkMode()}" onclick="toggleDarkMode()"><div class="neumorphic-toggle"><div class="toggle-thumb"><svg class="sun-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="5"></circle><line x1="12" y1="1" x2="12" y2="3"></line><line x1="12" y1="21" x2="12" y2="23"></line><line x1="4.22" y1="4.22" x2="5.64" y2="5.64"></line><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"></line><line x1="1" y1="12" x2="3" y2="12"></line><line x1="21" y1="12" x2="23" y2="12"></line><line x1="4.22" y1="19.78" x2="5.64" y2="18.36"></line><line x1="18.36" y1="5.64" x2="19.78" y2="4.22"></line></svg><svg class="moon-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path></svg></div><span class="toggle-text light-text">LIGHT</span><span class="toggle-text dark-text">DARK</span></div></div><button type="button" class="settings-close" aria-label="Close settings" onclick="toggleSettings(false)">×</button></header>
-      <div class="settings-layout">
-        <nav class="settings-tabs" id="settingsTabs" role="tablist" aria-label="Settings sections" aria-orientation="vertical">
-          <button type="button" role="tab" id="settingsTab-account" aria-controls="settingsPanel" aria-selected="true" tabindex="0" data-settings-tab="account" class="active" onclick="openSettingsTab('account')">Account</button>
-          <button type="button" role="tab" id="settingsTab-help" aria-controls="settingsPanel" aria-selected="false" tabindex="-1" data-settings-tab="help" onclick="openSettingsTab('help')">How to Use</button>
-          <button type="button" role="tab" id="settingsTab-calendar" aria-controls="settingsPanel" aria-selected="false" tabindex="-1" data-settings-tab="calendar" onclick="openSettingsTab('calendar')">Academic Calendar</button>
-          <button type="button" role="tab" id="settingsTab-target" aria-controls="settingsPanel" aria-selected="false" tabindex="-1" data-settings-tab="target" onclick="openSettingsTab('target')">Target Attendance</button>
-          <button type="button" role="tab" id="settingsTab-edit" aria-controls="settingsPanel" aria-selected="false" tabindex="-1" data-settings-tab="edit" onclick="openSettingsTab('edit')">Edit Attendance</button>
-          <button type="button" role="tab" id="settingsTab-remove" aria-controls="settingsPanel" aria-selected="false" tabindex="-1" data-settings-tab="remove" onclick="openSettingsTab('remove')">Remove Course</button>
-          <button type="button" role="tab" id="settingsTab-reset" aria-controls="settingsPanel" aria-selected="false" tabindex="-1" data-settings-tab="reset" onclick="openSettingsTab('reset')">Reset Timetable</button>
-          <button type="button" role="tab" id="settingsTab-events" aria-controls="settingsPanel" aria-selected="false" tabindex="-1" data-settings-tab="events" onclick="openSettingsTab('events')">Events</button>
-          <button type="button" role="tab" id="settingsTab-sharing" aria-controls="settingsPanel" aria-selected="false" tabindex="-1" data-settings-tab="sharing" onclick="openSettingsTab('sharing')">Share Timetable</button>
-          <button type="button" role="tab" id="settingsTab-notifications" aria-controls="settingsPanel" aria-selected="false" tabindex="-1" data-settings-tab="notifications" onclick="openSettingsTab('notifications')">Notifications</button>
-        </nav>
-        <div class="settings-panel" id="settingsPanel" role="tabpanel" aria-labelledby="settingsTab-account" tabindex="0"></div>
-      </div>
-    </section>
-  </div>
 
   <!-- Sidebar Navigation & Backdrop -->
   <div class="overlay" id="menuOverlay" onclick="toggleMenu()"></div>
@@ -182,6 +160,19 @@
     
     <div id="courseList" class="course-list-container"><div class="report-actions"><button class="btn-present" onclick="downloadAttendanceCsv()">📊 Export Excel / CSV</button><button class="btn-present" onclick="printAdvisorReport()">📄 Print Attendance Report PDF</button></div></div>
     <section id="eventsSection" class="course-list-container" style="display:none;"></section>
+    <section id="settingsSection" class="settings-page-section" style="display:none;" aria-label="Settings">
+      <div class="settings-page-header">
+        <h2>Settings</h2>
+        <div class="theme-toggle-wrapper settings-theme-toggle" role="button" aria-label="Toggle dark mode" aria-pressed="false" tabindex="0" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();toggleDarkMode()}" onclick="toggleDarkMode()"><div class="neumorphic-toggle"><div class="toggle-thumb"><svg class="sun-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="5"></circle><line x1="12" y1="1" x2="12" y2="3"></line><line x1="12" y1="21" x2="12" y2="23"></line><line x1="4.22" y1="4.22" x2="5.64" y2="5.64"></line><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"></line><line x1="1" y1="12" x2="3" y2="12"></line><line x1="21" y1="12" x2="23" y2="12"></line><line x1="4.22" y1="19.78" x2="5.64" y2="18.36"></line><line x1="18.36" y1="5.64" x2="19.78" y2="4.22"></line></svg><svg class="moon-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path></svg></div><span class="toggle-text light-text">LIGHT</span><span class="toggle-text dark-text">DARK</span></div></div>
+      </div>
+      <div class="settings-hub" id="settingsHub"></div>
+      <div class="settings-subview" id="settingsSubView" style="display:none;">
+        <div class="settings-subview-bar">
+          <button type="button" class="mochy-back-btn" onclick="showSettingsHub()">← Back</button>
+        </div>
+        <div class="settings-panel" id="settingsPanel" role="tabpanel" tabindex="0"></div>
+      </div>
+    </section>
   </main>
 
   <!-- Bottom Navigation Bar -->
@@ -195,8 +186,11 @@
     <button class="nav-btn" id="nav-events" onclick="switchTab('events')">
       <span style="font-size:1.35rem; margin-bottom:3px;">🎟️</span>Events
     </button>
+    <button class="nav-btn" id="nav-settings" onclick="switchTab('settings')">
+      <svg class="nav-gear-svg" viewBox="0 0 100 100" aria-hidden="true"><path class="gear-teeth" d="M43 2h14l3 12a37 37 0 0 1 8 3l10-7 10 10-7 10a37 37 0 0 1 3 8l12 3v14l-12 3a37 37 0 0 1-3 8l7 10-10 10-10-7a37 37 0 0 1-8 3l-3 12H43l-3-12a37 37 0 0 1-8-3l-10 7-10-10 7-10a37 37 0 0 1-3-8L4 57V43l12-3a37 37 0 0 1 3-8l-7-10 10-10 10 7a37 37 0 0 1 8-3z"/><circle class="gear-ring" cx="50" cy="50" r="32"/><circle class="gear-inner" cx="50" cy="50" r="23"/><path class="gear-spoke" d="M47 28h6v17h-6zm0 27h6v17h-6zM28 47h17v6H28zm27 0h17v6H55z"/><circle class="gear-hub" cx="50" cy="50" r="9"/></svg>Settings
+    </button>
   </nav>
 
-  <script src="script.js?v=80"></script>
+  <script src="script.js?v=90"></script>
 </body>
 </html>

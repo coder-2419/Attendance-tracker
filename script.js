@@ -350,7 +350,7 @@ function closeAppPrompt(result) {
     overlay.onclick = null;
     overlay.onkeydown = null;
   }
-  const otherOverlayOpen = ['modalOverlay', 'clockModalOverlay', 'settingsOverlay', 'splitScreenOverlay']
+  const otherOverlayOpen = ['modalOverlay', 'clockModalOverlay', 'splitScreenOverlay']
     .some(id => document.getElementById(id)?.classList.contains('active'));
   if (!otherOverlayOpen) document.body.classList.remove('scroll-locked');
   resolve(result);
@@ -499,6 +499,55 @@ async function loadSemester(name) {
   updateMarkingToggleButton();
   saveToDatabase();
   renderUI();
+}
+
+function copyGithubProfile(btn) {
+  const url = 'https://github.com/coder-2419';
+  const finish = () => {
+    if (!btn) return;
+    const prev = btn.textContent;
+    btn.textContent = 'Copied ✓';
+    btn.classList.add('is-copied');
+    setTimeout(() => {
+      btn.textContent = prev;
+      btn.classList.remove('is-copied');
+    }, 1800);
+  };
+  if (navigator.clipboard?.writeText) {
+    navigator.clipboard.writeText(url).then(finish).catch(() => showCloudSyncNotice(`GitHub: ${url}`));
+  } else {
+    showCloudSyncNotice(`GitHub: ${url}`);
+  }
+}
+
+function renderGithubAuthorBannerHtml() {
+  return `
+    <section class="github-author-banner" aria-label="Developer GitHub profile">
+      <div class="github-author-sheen" aria-hidden="true"></div>
+      <div class="github-author-top">
+        <a class="github-author-left" href="https://github.com/coder-2419" target="_blank" rel="noopener noreferrer">
+          <span class="github-avatar-wrap">
+            <img class="github-author-avatar" src="https://github.com/coder-2419.png" alt="coder-2419 avatar" loading="lazy">
+            <span class="github-avatar-dot" aria-hidden="true"></span>
+          </span>
+          <span class="github-author-meta">
+            <strong>coder-2419 <span class="github-badge">GitHub</span></strong>
+            <span>Built Attendance Tracker · Tap to explore</span>
+          </span>
+        </a>
+      </div>
+      <div class="github-author-actions">
+        <a class="gh-btn gh-btn-primary" href="https://github.com/coder-2419" target="_blank" rel="noopener noreferrer">
+          <svg viewBox="0 0 24 24" width="15" height="15" fill="currentColor" aria-hidden="true"><path d="M12 .5a12 12 0 0 0-3.8 23.4c.6.1.8-.3.8-.6v-2.2c-3.3.7-4-1.4-4-1.4-.5-1.4-1.3-1.8-1.3-1.8-1.1-.7.1-.7.1-.7 1.2.1 1.9 1.2 1.9 1.2 1.1 1.8 2.8 1.3 3.5 1 .1-.8.4-1.3.8-1.6-2.7-.3-5.5-1.3-5.5-6 0-1.3.5-2.4 1.2-3.2-.1-.3-.5-1.5.1-3.2 0 0 1-.3 3.3 1.2a11.4 11.4 0 0 1 6 0C17.3 4.3 18.3 4.6 18.3 4.6c.6 1.7.2 2.9.1 3.2.8.8 1.2 1.9 1.2 3.2 0 4.7-2.8 5.7-5.5 6 .4.4.8 1.1.8 2.2v3.3c0 .3.2.7.8.6A12 12 0 0 0 12 .5Z"/></svg>
+          <span>Profile</span>
+          <span class="gh-arrow">↗</span>
+        </a>
+        <a class="gh-btn" href="https://github.com/coder-2419/Attendance-tracker" target="_blank" rel="noopener noreferrer">
+          <span>⭐ Repo</span>
+        </a>
+        <button type="button" class="gh-btn" onclick="copyGithubProfile(this)">📋 Copy Link</button>
+      </div>
+    </section>`;
 }
 
 function renderSemesterBarHtml() {
@@ -782,7 +831,7 @@ function forceCloseModal() {
     modalContent.className = 'modal-content';
     modalContent.innerHTML = '';
   }
-  const settingsShowing = document.getElementById('settingsOverlay')?.classList.contains('active');
+  const settingsShowing = false;
   if (!settingsShowing) document.body.classList.remove('scroll-locked');
 }
 
@@ -814,7 +863,7 @@ function closeClockPicker() {
   const clockModal = document.getElementById('clockModalOverlay');
   if (clockModal) clockModal.classList.remove('active');
   
-  const settingsShowing = document.getElementById('settingsOverlay')?.classList.contains('active');
+  const settingsShowing = false;
   if (!settingsShowing) {
     document.body.classList.remove('scroll-locked');
   }
@@ -1459,14 +1508,20 @@ function markAllClassesPresent(targetDateStr = '') {
 // ==========================================
 // 9. TAB ROUTING & CORE UI RENDERER
 // ==========================================
+let lastNonSettingsTab = 'courses';
+
 function switchTab(tab) {
   if (!requireSignedIn()) return;
+  if (tab !== 'settings') lastNonSettingsTab = tab;
   currentTab = tab;
   document.querySelectorAll('.nav-btn').forEach(b => b.classList.remove('active'));
-  document.getElementById(`nav-${tab}`).classList.add('active');
+  document.getElementById(`nav-${tab}`)?.classList.add('active');
+  document.getElementById('settingsGear')?.classList.toggle('rotated', tab === 'settings');
   if (tab === 'timetable') {
      currentSelectedDay = getTodayString(); 
      isEditingTimetable = false;
+  } else if (tab === 'settings') {
+     showSettingsHub();
   }
   renderUI();
 }
@@ -1582,10 +1637,12 @@ function renderUI() {
   const ttSection = document.getElementById('timetableSection');
   const courseSection = document.getElementById('courseList');
   const eventsSection = document.getElementById('eventsSection');
+  const settingsSection = document.getElementById('settingsSection');
   const wideDashboard = window.matchMedia('(min-width: 900px)').matches && currentTab === 'courses';
   ttSection.style.setProperty('display', (currentTab === 'timetable' || wideDashboard) ? 'block' : 'none', 'important');
   courseSection.style.setProperty('display', currentTab === 'courses' ? 'flex' : 'none', 'important');
   eventsSection.style.setProperty('display', currentTab === 'events' ? 'flex' : 'none', 'important');
+  if (settingsSection) settingsSection.style.setProperty('display', currentTab === 'settings' ? 'flex' : 'none', 'important');
   if (currentTab === 'events') renderEvents();
   
   if (currentTab === 'courses') {
@@ -1766,6 +1823,7 @@ function renderUI() {
   listContainer.innerHTML += renderExamCountdownHtml();
   if (courses.length === 0) { 
     listContainer.innerHTML += `<section class="empty-courses"><h2>No courses yet</h2><p>Create your weekly timetable to start tracking attendance and planning your safe bunk buffer.</p><button class="btn-present" onclick="startCreateTimetable()">Create Timetable</button></section>`;
+    listContainer.innerHTML += renderGithubAuthorBannerHtml();
     return; 
   }
 
@@ -1816,6 +1874,7 @@ function renderUI() {
         ${actionHTML}
       </div>`;
   });
+  listContainer.innerHTML += renderGithubAuthorBannerHtml();
 }
 
 function openWhatIfSimulator() {
@@ -1932,7 +1991,7 @@ function toggleMenu() {
     sidebar.classList.remove('open');
     overlay.classList.remove('active');
     
-    const settingsShowing = document.getElementById('settingsOverlay')?.classList.contains('active');
+    const settingsShowing = false;
     const modalShowing = document.getElementById('modalOverlay')?.classList.contains('active');
     if (!settingsShowing && !modalShowing) {
       document.body.classList.remove('scroll-locked');
@@ -1944,59 +2003,271 @@ function toggleMenu() {
   }
 }
 
+function getProfilePicStorageKey() {
+  return `attendance_profile_pic_v1_${currentUser?.uid || 'guest'}`;
+}
+
+function getCustomProfilePic() {
+  try { return localStorage.getItem(getProfilePicStorageKey()) || ''; }
+  catch { return ''; }
+}
+
+function getProfilePicPosition() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(`${getProfilePicStorageKey()}_pos`) || '{}');
+    return {
+      x: Math.min(100, Math.max(0, Number.isFinite(Number(raw.x)) ? Number(raw.x) : 50)),
+      y: Math.min(100, Math.max(0, Number.isFinite(Number(raw.y)) ? Number(raw.y) : 50)),
+      zoom: Math.min(2.4, Math.max(1, Number.isFinite(Number(raw.zoom)) ? Number(raw.zoom) : 1))
+    };
+  } catch {
+    return { x: 50, y: 50, zoom: 1 };
+  }
+}
+
+function getAvatarImgStyle() {
+  const pos = getProfilePicPosition();
+  return `object-position:${pos.x}% ${pos.y}%; transform:scale(${pos.zoom}); transform-origin:${pos.x}% ${pos.y}%;`;
+}
+
+function updateProfilePicPosition(axis, value) {
+  const pos = getProfilePicPosition();
+  pos[axis] = Number(value);
+  localStorage.setItem(`${getProfilePicStorageKey()}_pos`, JSON.stringify(pos));
+  const styleStr = getAvatarImgStyle();
+  document.querySelectorAll('.ig-avatar-preview, .mochy-id-avatar').forEach(el => {
+    if (el.tagName === 'IMG') el.setAttribute('style', styleStr);
+  });
+}
+
+function handleProfilePicUpload(file) {
+  if (!file || !file.type.startsWith('image/')) return;
+  const objectUrl = URL.createObjectURL(file);
+  const img = new Image();
+  img.onload = () => {
+    try {
+      const size = 320;
+      const canvas = document.createElement('canvas');
+      canvas.width = size;
+      canvas.height = size;
+      const ctx = canvas.getContext('2d');
+      const minSide = Math.min(img.naturalWidth || img.width, img.naturalHeight || img.height);
+      const sx = ((img.naturalWidth || img.width) - minSide) / 2;
+      const sy = ((img.naturalHeight || img.height) - minSide) / 2;
+      ctx.drawImage(img, sx, sy, minSide, minSide, 0, 0, size, size);
+      localStorage.setItem(getProfilePicStorageKey(), canvas.toDataURL('image/jpeg', 0.88));
+      renderSettingsHub();
+      if (document.getElementById('modalContent')?.classList.contains('ig-avatar-modal')) {
+        openProfilePicModal();
+      }
+    } finally {
+      URL.revokeObjectURL(objectUrl);
+    }
+  };
+  img.onerror = () => {
+    URL.revokeObjectURL(objectUrl);
+    alert('Could not read the selected image.');
+  };
+  img.src = objectUrl;
+}
+
+function clearProfilePic() {
+  localStorage.removeItem(getProfilePicStorageKey());
+  localStorage.removeItem(`${getProfilePicStorageKey()}_pos`);
+  renderSettingsHub();
+  if (document.getElementById('modalContent')?.classList.contains('ig-avatar-modal')) {
+    openProfilePicModal();
+  }
+}
+
+function openProfilePicModal() {
+  if (!requireSignedIn()) return;
+  const rawName = currentUser?.displayName || 'Student';
+  const displayName = rawName.trim() || 'Student';
+  const customPic = getCustomProfilePic();
+  const pos = getProfilePicPosition();
+  const modalOverlay = document.getElementById('modalOverlay');
+  const modalContent = document.getElementById('modalContent');
+  modalContent.className = 'modal-content ig-avatar-modal';
+  const previewHtml = customPic
+    ? `<img class="ig-avatar-preview" src="${escapeEventAttribute(customPic)}" alt="${escapeEventAttribute(displayName)}" style="${getAvatarImgStyle()}">`
+    : `<div class="ig-avatar-preview" aria-hidden="true">${escapeEventText(displayName.charAt(0).toUpperCase())}</div>`;
+
+  const positionControlsHtml = customPic ? `
+    <div class="ig-pos-controls">
+      <label class="ig-pos-row"><span>Horizontal</span><input type="range" min="0" max="100" value="${pos.x}" oninput="updateProfilePicPosition('x', this.value)"></label>
+      <label class="ig-pos-row"><span>Vertical</span><input type="range" min="0" max="100" value="${pos.y}" oninput="updateProfilePicPosition('y', this.value)"></label>
+      <label class="ig-pos-row"><span>Zoom</span><input type="range" min="1" max="2.4" step="0.05" value="${pos.zoom}" oninput="updateProfilePicPosition('zoom', this.value)"></label>
+    </div>` : '';
+
+  modalContent.innerHTML = `
+    <button class="close-btn" onclick="forceCloseModal()" aria-label="Close">×</button>
+    <h2 style="font-size:1.1rem; margin-bottom:2px;">Profile Picture</h2>
+    <p style="font-size:0.8rem; color:var(--text-sub); margin:0;">${escapeEventText(displayName)}</p>
+    <div class="ig-avatar-ring"><div class="ig-avatar-clip">${previewHtml}</div></div>
+    ${positionControlsHtml}
+    <div class="ig-avatar-actions">
+      <button type="button" class="ig-btn-primary" onclick="document.getElementById('profilePicInput')?.click()">${customPic ? 'Change Photo' : 'Upload Photo'}</button>
+      ${customPic ? `<button type="button" class="ig-btn-danger" onclick="clearProfilePic()">Remove Current Photo</button>` : ''}
+      <button type="button" onclick="forceCloseModal()">Done</button>
+    </div>`;
+  modalOverlay.classList.add('active');
+  document.body.classList.add('scroll-locked');
+}
+
 function toggleSettings(forceOpen) {
   if (!requireSignedIn()) return;
-  const overlay = document.getElementById('settingsOverlay');
-  const gear = document.getElementById('settingsGear');
-  const open = typeof forceOpen === 'boolean' ? forceOpen : !overlay.classList.contains('active');
-  overlay.classList.toggle('active', open);
-  overlay.setAttribute('aria-hidden', String(!open));
-  gear.classList.toggle('rotated', open);
-  if (open) { document.body.classList.add('scroll-locked'); openSettingsTab('account'); }
-  else { document.body.classList.remove('scroll-locked'); document.getElementById('settingsPanel').innerHTML = ''; }
+  const open = typeof forceOpen === 'boolean' ? forceOpen : currentTab !== 'settings';
+  if (open) switchTab('settings');
+  else switchTab(lastNonSettingsTab || 'courses');
+}
+
+function showSettingsHub() {
+  const hub = document.getElementById('settingsHub');
+  const sub = document.getElementById('settingsSubView');
+  if (sub) sub.style.display = 'none';
+  if (hub) {
+    hub.style.display = 'grid';
+    renderSettingsHub();
+  }
+}
+
+function renderSettingsHub() {
+  const hub = document.getElementById('settingsHub');
+  if (!hub) return;
+
+  const rawName = currentUser?.displayName || 'Student';
+  const displayName = rawName.trim() || 'Student';
+  const shortUid = (currentUser?.uid || 'LOCAL01').slice(0, 10).toUpperCase();
+  const joinedStr = currentUser?.metadata?.creationTime
+    ? `joined ${new Date(currentUser.metadata.creationTime).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' })}`
+    : `${currentSemester}`;
+  const customPic = getCustomProfilePic();
+  const avatarInner = customPic
+    ? `<img class="mochy-id-avatar" src="${escapeEventAttribute(customPic)}" alt="${escapeEventAttribute(displayName)}" style="${getAvatarImgStyle()}">`
+    : `<span class="mochy-id-avatar" aria-hidden="true">${escapeEventText(displayName.charAt(0).toUpperCase())}</span>`;
+  const avatarHtml = `
+    <input type="file" id="profilePicInput" accept="image/*" style="display:none" onchange="handleProfilePicUpload(this.files[0])">
+    <button type="button" class="mochy-avatar-btn" onclick="openProfilePicModal()" title="View or change profile photo" aria-label="View or change profile photo">
+      <span class="mochy-avatar-clip">${avatarInner}</span>
+      <span class="mochy-avatar-cam" aria-hidden="true">📷</span>
+    </button>`;
+
+  const baseStats = getCalculatedAttendance();
+  let totalP = 0;
+  let totalA = 0;
+  courses.forEach(c => {
+    totalP += Math.max(0, (baseStats[c.id]?.p || 0) + (c.present || 0));
+    totalA += Math.max(0, (baseStats[c.id]?.a || 0) + (c.absent || 0));
+  });
+  const totalCls = totalP + totalA;
+  const overallPct = totalCls ? Math.round((totalP / totalCls) * 100) : 0;
+
+  const settingsItems = [
+    { tab: 'account', label: 'Account', desc: 'Sign in, account status & cloud sync' },
+    { tab: 'help', label: 'How to Use', desc: 'Walkthroughs & feature guide' },
+    { tab: 'calendar', label: 'Academic Calendar', desc: academicCalendar?.startDate ? `${academicCalendar.startDate} → ${academicCalendar.endDate || 'Open'}` : 'Set semester start & end dates' },
+    { tab: 'target', label: 'Target Attendance', desc: targetPercentage ? `Current target: ${targetPercentage}%` : 'Set your minimum goal %' },
+    { tab: 'edit', label: 'Edit Attendance', desc: 'Adjust saved present & total counts' },
+    { tab: 'editTimetable', label: 'Edit Timetable', desc: 'Jump to timetable & tap the pencil icon to edit' },
+    { tab: 'remove', label: 'Remove Course', desc: `${courses.length} course${courses.length === 1 ? '' : 's'} in ${currentSemester}` },
+    { tab: 'reset', label: 'Reset Timetable', desc: 'Restore default schedule for semester' },
+    { tab: 'events', label: 'Events', desc: 'Exams, assignments, fests & holidays' },
+    { tab: 'sharing', label: 'Share Timetable', desc: 'Create or import TT-XXXX code' },
+    { tab: 'notifications', label: 'Notifications', desc: 'Pre-class, unmarked & low-attendance alerts' }
+  ];
+
+  const rowsHtml = settingsItems.map(item => `
+    <button type="button" class="mochy-setting-row" onclick="openSettingsTab('${item.tab}')">
+      <span class="mochy-setting-left">
+        <span class="mochy-setting-icon" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">${SETTINGS_TAB_ICONS[item.tab] || ''}</svg>
+        </span>
+        <span class="mochy-setting-text">
+          <strong>${escapeEventText(item.label)}</strong>
+          <small>${escapeEventText(item.desc)}</small>
+        </span>
+      </span>
+      <span class="mochy-setting-chevron" aria-hidden="true">›</span>
+    </button>`).join('');
+
+  hub.innerHTML = `
+    <div class="mochy-hub-left">
+      <section class="mochy-hero-card">
+        <div class="mochy-hero-watermark" aria-hidden="true">${escapeEventText(currentSemester.toUpperCase())}</div>
+        <div class="mochy-hero-top">
+          <span class="mochy-app-mark" aria-hidden="true">✓</span>
+          <h3 class="mochy-greeting">Hello again, ${escapeEventText(displayName)}!</h3>
+        </div>
+        <div class="mochy-id-card">
+          <div class="mochy-id-main">
+            <div class="mochy-id-tag-row">
+              <span>PROFILE USR#${escapeEventText(shortUid)}</span>
+            </div>
+            <div class="mochy-id-body">
+              ${avatarHtml}
+              <div class="mochy-id-info">
+                <span class="mochy-id-kicker">ID CARD OF</span>
+                <strong class="mochy-id-name">${escapeEventText(displayName)}</strong>
+                <span class="mochy-id-sub">${escapeEventText(joinedStr)} · ${escapeEventText(currentSemester)}</span>
+              </div>
+            </div>
+          </div>
+          <div class="mochy-card-spine" aria-hidden="true"><span class="mochy-spine-track"><span class="mochy-spine-marquee">${escapeEventText(currentSemester)}</span><span class="mochy-spine-marquee" aria-hidden="true">${escapeEventText(currentSemester)}</span></span></div>
+        </div>
+      </section>
+
+      <section class="mochy-card mochy-stats-card">
+        <div class="mochy-stats-top">
+          <div class="mochy-stats-nums">
+            <span class="mochy-stat-big">${overallPct}<small>%</small></span>
+            <span class="mochy-stat-divider" aria-hidden="true"></span>
+            <span class="mochy-stat-big">${totalP}<small>/${totalCls}</small></span>
+          </div>
+          <div class="mochy-stats-label">Overall<br>Attendance</div>
+        </div>
+        <button type="button" class="mochy-stats-link" onclick="switchTab('courses');">
+          <span>View Stats</span><span aria-hidden="true">›</span>
+        </button>
+      </section>
+
+      ${renderGithubAuthorBannerHtml()}
+    </div>
+
+    <div class="mochy-hub-right">
+      <h4 class="mochy-section-title">Settings</h4>
+      <div class="mochy-settings-list">${rowsHtml}</div>
+    </div>`;
 }
 
 function closeSettingsThen(callback) {
-  const overlay = document.getElementById('settingsOverlay');
-  const screen = overlay?.querySelector('.settings-screen');
-  if (!overlay?.classList.contains('active') || !screen) return callback();
-
-  const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-  let finished = false;
-  let fallbackTimer;
-  const finish = () => {
-    if (finished) return;
-    finished = true;
-    clearTimeout(fallbackTimer);
-    screen.removeEventListener('transitionend', onTransitionEnd);
-    callback();
-  };
-  const onTransitionEnd = event => {
-    if (event.target === screen && event.propertyName === 'transform') finish();
-  };
-
-  screen.addEventListener('transitionend', onTransitionEnd);
-  toggleSettings(false);
-  document.body.classList.add('scroll-locked');
-  fallbackTimer = setTimeout(finish, reducedMotion ? 40 : 480);
+  if (currentTab === 'settings') switchTab(lastNonSettingsTab || 'courses');
+  callback();
 }
 
 function openSettingsTab(tab) {
-  const tabs = [...document.querySelectorAll('#settingsTabs [role="tab"]')];
-  const activeTab = tabs.find(button => button.dataset.settingsTab === tab);
-  if (!activeTab) return;
-  tabs.forEach(button => {
-    const selected = button === activeTab;
-    button.classList.toggle('active', selected);
-    button.setAttribute('aria-selected', String(selected));
-    button.tabIndex = selected ? 0 : -1;
-  });
-  const panel = document.getElementById('settingsPanel');
-  panel.setAttribute('aria-labelledby', activeTab.id);
   if (tab === 'calendar') {
     closeSettingsThen(() => openModal('setupCalendar'));
     return;
   }
+  if (tab === 'editTimetable') {
+    switchTab('timetable');
+    const editBtn = document.getElementById('editTimetableBtn');
+    if (editBtn) {
+      editBtn.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      editBtn.classList.remove('edit-btn-spotlight');
+      void editBtn.offsetWidth;
+      editBtn.classList.add('edit-btn-spotlight');
+      setTimeout(() => editBtn.classList.remove('edit-btn-spotlight'), 2800);
+    }
+    return;
+  }
+  const hub = document.getElementById('settingsHub');
+  const sub = document.getElementById('settingsSubView');
+  const panel = document.getElementById('settingsPanel');
+  if (hub) hub.style.display = 'none';
+  if (sub) sub.style.display = 'block';
+  if (!panel) return;
   const actionMap = {account:'authModal',help:'userManual',calendar:'setupCalendar',target:'setTarget',edit:'editAttendance',remove:'removeCourse'};
   if (tab === 'sharing') {
     panel.innerHTML = `
@@ -2070,23 +2341,8 @@ function openSettingsTab(tab) {
   panel.innerHTML = modalContent.innerHTML.replace(/<button class="close-btn"[^>]*>×<\/button>/, '');
   modalContent.innerHTML = '';
   document.getElementById('modalOverlay').classList.remove('active');
-  document.body.classList.add('scroll-locked');
+  document.body.classList.remove('scroll-locked');
 }
-
-document.getElementById('settingsTabs')?.addEventListener('keydown', event => {
-  const tabs = [...event.currentTarget.querySelectorAll('[role="tab"]')];
-  const currentIndex = tabs.indexOf(document.activeElement);
-  if (currentIndex < 0) return;
-  let nextIndex = currentIndex;
-  if (event.key === 'ArrowRight' || event.key === 'ArrowDown') nextIndex = (currentIndex + 1) % tabs.length;
-  else if (event.key === 'ArrowLeft' || event.key === 'ArrowUp') nextIndex = (currentIndex - 1 + tabs.length) % tabs.length;
-  else if (event.key === 'Home') nextIndex = 0;
-  else if (event.key === 'End') nextIndex = tabs.length - 1;
-  else return;
-  event.preventDefault();
-  tabs[nextIndex].focus();
-  openSettingsTab(tabs[nextIndex].dataset.settingsTab);
-});
 
 const SETTINGS_TAB_ICONS = {
   account: '<circle cx="12" cy="8" r="3.5"/><path d="M5 20c.8-3.2 3.1-5 7-5s6.2 1.8 7 5"/>',
@@ -2094,20 +2350,13 @@ const SETTINGS_TAB_ICONS = {
   calendar: '<rect x="3.5" y="5" width="17" height="16" rx="2"/><path d="M7.5 3v4M16.5 3v4M4 9h16M8 13h.01M12 13h.01M16 13h.01M8 17h.01M12 17h.01"/>',
   target: '<circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="5"/><circle cx="12" cy="12" r="1"/>',
   edit: '<path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="17" r="2"/>',
+  editTimetable: '<path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/>',
   remove: '<circle cx="12" cy="12" r="9"/><path d="M8 12h8"/>',
   reset: '<path d="M4 11a8 8 0 1 1 2.3 5.7M4 5v6h6"/>',
   events: '<path d="M5 4h14v17H5zM8 2v4M16 2v4M5 9h14M8 13h2M14 13h2M8 17h2"/>',
   sharing: '<circle cx="18" cy="5" r="2.5"/><circle cx="6" cy="12" r="2.5"/><circle cx="18" cy="19" r="2.5"/><path d="m8.3 10.8 7.4-4.6M8.3 13.2l7.4 4.6"/>',
   notifications: '<path d="M18 8a6 6 0 1 0-12 0c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.7 21a2 2 0 0 1-3.4 0"/>'
 };
-document.querySelectorAll('#settingsTabs [role="tab"]').forEach(button => {
-  const icon = SETTINGS_TAB_ICONS[button.dataset.settingsTab];
-  if (icon) button.insertAdjacentHTML('afterbegin', `<svg class="settings-tab-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${icon}</svg>`);
-});
-const settingsTabList = document.getElementById('settingsTabs');
-const syncSettingsTabOrientation = () => settingsTabList?.setAttribute('aria-orientation', matchMedia('(max-width: 600px)').matches ? 'horizontal' : 'vertical');
-syncSettingsTabOrientation();
-window.addEventListener('resize', syncSettingsTabOrientation, { passive: true });
 
 function switchAuthMode(mode) {
   authMode = mode;
@@ -2244,7 +2493,7 @@ async function startCalendarSetup() {
 
   if (!fileInput.files.length) {
     if (!(await confirmDataChange('Save the semester start and end dates', true))) return;
-    if (document.getElementById('settingsOverlay')?.classList.contains('active')) toggleSettings(false);
+    if (currentTab === 'settings') showSettingsHub();
     academicCalendar = {
       ...(academicCalendar || {}),
       startDate: setupStartDate,
@@ -2280,7 +2529,7 @@ async function startCalendarSetup() {
   }
 
   buildSetupCalendar(setupStartDate, setupEndDate);
-  if (document.getElementById('settingsOverlay')?.classList.contains('active')) toggleSettings(false);
+  if (currentTab === 'settings') showSettingsHub();
   forceCloseModal();
   document.getElementById('splitScreenOverlay').classList.add('active');
   document.body.classList.add('scroll-locked');
@@ -2361,7 +2610,7 @@ function closeSplitScreen() {
     URL.revokeObjectURL(setupBlobUrl);
     setupBlobUrl = null;
   }
-  if (!document.getElementById('settingsOverlay')?.classList.contains('active') && !document.getElementById('modalOverlay')?.classList.contains('active')) {
+  if (!document.getElementById('modalOverlay')?.classList.contains('active')) {
     document.body.classList.remove('scroll-locked');
   }
 }
@@ -2420,7 +2669,7 @@ function openModal(type) {
     requireSignedIn();
     return;
   }
-  if (document.getElementById('settingsOverlay')?.classList.contains('active')) {
+  if (currentTab === 'settings') {
     const panel = document.getElementById('settingsPanel');
     panel.innerHTML = '';
   }
@@ -2527,16 +2776,16 @@ function openModal(type) {
   } else if (type === 'userManual') {
     html += `
       <h2>How to Use Attendance Tracker</h2>
-      <p class="guide-intro">Quick, visual walkthroughs for the main tools. Open a section to see what to tap and what happens next.</p>
+      <p class="guide-intro">Quick walkthroughs for tracking attendance, planning bunks, and managing semesters. Open any section below.</p>
       <div class="feature-guide">
-        <details open><summary>📚 Courses and attendance</summary><p>Each course shows your attendance percentage, total classes, and target status. Tap a course card to open its attendance actions.</p><div class="guide-demo" aria-label="Example attendance buttons"><span class="guide-demo-label">COURSE ACTIONS</span><div class="guide-demo-row"><span class="guide-demo-course">🧪 Chemistry</span><button type="button" class="guide-demo-button demo-present" tabindex="-1">✓ Present</button><button type="button" class="guide-demo-button demo-absent" tabindex="-1">✕ Absent</button></div></div><p>Use <b>What‑If Simulator</b> to preview future classes without changing saved attendance. Download <b>Export Excel / CSV</b> or open <b>Print Attendance Report PDF</b> for a printable report.</p></details>
-        <details><summary>🗓️ Timetable and marking a class</summary><p>Choose a day to view that day’s classes. Use <b>Present</b>, <b>Absent</b>, or <b>Cancelled</b> on a class. If a class passes without a mark, it is automatically recorded absent when its end time passes.</p><div class="guide-demo" aria-label="Example timetable class"><span class="guide-demo-label">TODAY · 10:00 AM</span><div class="guide-demo-row"><span class="guide-demo-course">⚛️ Physics</span><button type="button" class="guide-demo-button demo-present" tabindex="-1">✓ Present</button><button type="button" class="guide-demo-button demo-absent" tabindex="-1">✕ Absent</button></div></div><p>Tap ✏️ to edit the timetable across days. Set start and end times, add or remove class rows, then save. The follow-up asks whether to make the saved schedule your default.</p></details>
-        <details><summary>🎯 Target and attendance editing</summary><p>In Settings, <b>Target Attendance</b> sets your goal percentage. Course cards then show how many classes you can safely miss or how many consecutive classes you need to attend to recover. <b>Edit Attendance</b> adjusts a course’s saved present and total counts; review the confirmation before saving.</p><div class="guide-demo" aria-label="Example settings controls"><span class="guide-demo-label">SETTINGS</span><div class="guide-demo-row"><span class="guide-demo-course">🎯 Target</span><span class="guide-demo-value">75%</span><button type="button" class="guide-demo-button demo-present" tabindex="-1">Save Target</button></div></div></details>
-        <details><summary>📅 Semester calendar</summary><p>Open Settings → <b>Academic Calendar</b> and enter the semester start and end dates. Attendance dates before the semester begins and future dates are blocked. Adding an image or PDF is optional. Open the calendar from the header clock; tap an eligible date to mark or unmark the whole day present.</p></details>
-        <details><summary>🎟️ Events</summary><p>Open the <b>Events</b> bottom tab. Add a title, date, and category (Exam, Assignment, Fest, Holiday, Personal, or Club). Use the filters to view all, upcoming, or past events; filter by category and sort by date. Events sync across all your devices when signed in. The banner starts with today’s event, or the nearest upcoming event if there is none today. Swipe left for upcoming events and right for past events; the nearest past event appears first. Dates with events are flagged on the calendar.</p><div class="guide-demo" aria-label="Example event controls"><span class="guide-demo-label">EVENTS</span><div class="guide-demo-row"><span class="guide-demo-course">🎟️ Add an event</span><span class="guide-demo-value">Title · Date · Category</span><button type="button" class="guide-demo-button demo-present" tabindex="-1">＋ Add</button></div></div></details>
-        <details><summary>🛠️ Settings and semesters</summary><p>The gear opens Settings. Use its sections to manage account, this guide, calendar dates, target, attendance, courses, timetable reset, events, timetable sharing, and semester archives. Reset restores the default timetable and clears attendance history for the active semester. <b>Semesters</b> keeps data separate across Sem 1 through Sem 8; confirm before switching.</p></details>
-        <details><summary>🔗 Share a timetable</summary><p>In Settings → <b>Share Timetable</b>, create a code and share it with a classmate. They can enter the code and choose <b>Merge</b> to combine schedules or <b>Replace</b> to use the shared schedule instead. Sharing and importing require the cloud connection and ask for confirmation before changes.</p></details>
-        <details><summary>🌗 Theme and account sync</summary><p>Use the light/dark switch in Settings to change the display. Sign in from <b>Account</b> to sync attendance and event data to Cloud Firestore across your devices. A data disclaimer appears before saved changes; choose Cancel to leave the saved data as it was.</p></details>
+        <details open><summary>🎓 Semesters, Courses &amp; Analytics</summary><p>Switch between <b>Semester 1</b> through <b>Semester 8</b> right from the <b>🎓 Semester</b> selector at the top of the homepage—each semester keeps its own courses, timetable, calendar, target, notes, and marking status. If a semester is empty, tap <b>Create Timetable</b> to build its weekly schedule.</p><div class="guide-demo" aria-label="Example attendance buttons"><span class="guide-demo-label">COURSE ACTIONS</span><div class="guide-demo-row"><span class="guide-demo-course">🧪 Chemistry</span><button type="button" class="guide-demo-button demo-present" tabindex="-1">✓ Present</button><button type="button" class="guide-demo-button demo-absent" tabindex="-1">✕ Absent</button></div></div><p>Use <b>📅 Weekly Planner</b> to simulate skipping whole days or specific slots this week, <b>What‑If Simulator</b> for single-course projections, <b>Consistency &amp; Streaks</b> heatmap to inspect daily streaks, and <b>Export Excel / CSV</b> or <b>Print Attendance Report PDF</b> to save reports.</p></details>
+        <details><summary>🗓️ Timetable, Past-Day Editing &amp; Stop Marking</summary><p>Pick any weekday tab or choose <b>any previous or desired date</b> from the date picker in the Timetable header to mark or edit <b>Present</b>, <b>Absent</b>, <b>Cancelled</b>, <b>✓ Mark all present</b>, <b>Holiday</b>, or <b>📝 Note</b> for that exact date. Unmarked past classes are auto-counted absent once their slot ends.</p><div class="guide-demo" aria-label="Example timetable class"><span class="guide-demo-label">TODAY · 10:00 AM</span><div class="guide-demo-row"><span class="guide-demo-course">⚛️ Physics · Room 302</span><button type="button" class="guide-demo-button demo-present" tabindex="-1">✓ Present</button><button type="button" class="guide-demo-button demo-absent" tabindex="-1">✕ Absent</button></div></div><p>Tap <b>✏️</b> to edit classes, times, <b>Room</b>, and <b>Professor</b> tags, then tap <b>💾</b> to save. Use <b>Stop Marking Attendance</b> / <b>Start Marking Attendance</b> to pause or resume marking for the active semester without affecting other semesters.</p></details>
+        <details><summary>📝 Class Notes &amp; Exam Countdown</summary><p>Tap <b>📝 Note</b> on any timetable slot to save missed-topic reminders (e.g. <i>Missed: Unit 3 notes</i>); saved notes also appear under the <b>📝 Notes</b> chip on each course card. Upcoming <b>Exam</b> or <b>Assignment</b> events automatically show a compact countdown banner on the homepage.</p></details>
+        <details><summary>🎯 Target &amp; Count Adjustments</summary><p>Open Settings → <b>Target Attendance</b> to set your goal percentage so course cards show safe bunk buffers or required recovery classes. Use <b>Edit Attendance</b> to directly adjust saved present/total counts.</p><div class="guide-demo" aria-label="Example settings controls"><span class="guide-demo-label">SETTINGS</span><div class="guide-demo-row"><span class="guide-demo-course">🎯 Target</span><span class="guide-demo-value">75%</span><button type="button" class="guide-demo-button demo-present" tabindex="-1">Save Target</button></div></div></details>
+        <details><summary>📅 Semester Calendar</summary><p>Open Settings → <b>Academic Calendar</b> and set your semester start and end dates. Tap the header clock anytime to view the calendar and toggle full-day present marks for eligible dates.</p></details>
+        <details><summary>🎟️ Events</summary><p>Open the <b>Events</b> bottom tab to add Exams, Assignments, Fests, Holidays, Personal, or Club events, filter by status or category, sort by date, and sync them across your devices.</p></details>
+        <details><summary>🔔 Notifications &amp; Offline Mode</summary><p>Open Settings → <b>Notifications</b> to turn on 10-minute pre-class reminders, unmarked-slot alerts, and daily low-attendance reminders. Offline app-shell caching keeps the app loading even with weak network signal.</p></details>
+        <details><summary>🔗 Share Timetable, Theme &amp; Cloud Sync</summary><p>Use Settings → <b>Share Timetable</b> to generate or import a <code>TT-XXXX</code> code. Toggle between Light and grayscale Dark themes in Settings, and sign in under <b>Account</b> to sync everything across your devices.</p></details>
       </div>`;
   } else if (type === 'historyLog') {
     html += `<h2>History Log</h2><div class="history-list">`;
@@ -2651,14 +2900,27 @@ function openModal(type) {
       setTimeout(loadCourseToEdit, 0); 
     }
   } else if (type === 'removeCourse') {
-    html += `<h2>Remove Course</h2><div style="max-height: 55vh; overflow-y: auto; margin-top: 15px;">`;
-    courses.forEach(c => {
-      html += `
-        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:12px; border-bottom:1px solid var(--border-color); padding-bottom:8px;">
-          <span style="font-size:0.9rem; font-weight:700;">${escapeEventText(c.name)}</span>
-          <button onclick="removeCourseById(${Number(c.id)})" style="background:var(--absent-btn); color:white; border:none; width:30px; height:30px; border-radius:50%; font-weight:bold; cursor:pointer;">×</button>
-        </div>`;
-    });
+    const baseStats = getCalculatedAttendance();
+    html += `<h3>Remove Course</h3><p style="color:var(--text-sub); font-size:0.86rem; margin:4px 0 0;">Remove a course from ${escapeEventText(currentSemester)}. You’ll be asked to confirm first.</p><div class="remove-course-list">`;
+    if (courses.length === 0) {
+      html += `<p style="color:var(--text-sub); font-size:0.88rem; padding:12px 0;">No courses in ${escapeEventText(currentSemester)} yet.</p>`;
+    } else {
+      courses.forEach(c => {
+        const slotCount = Object.values(c.schedule || {}).reduce((sum, arr) => sum + (Array.isArray(arr) ? arr.length : 0), 0);
+        const p = Math.max(0, (baseStats[c.id]?.p || 0) + (c.present || 0));
+        const a = Math.max(0, (baseStats[c.id]?.a || 0) + (c.absent || 0));
+        const total = p + a;
+        const pct = total ? `${Math.round((p / total) * 100)}% attendance` : 'No classes yet';
+        html += `
+          <div class="remove-course-card">
+            <div class="remove-course-meta">
+              <strong>${escapeEventText(c.name)}</strong>
+              <small>${slotCount} weekly slot${slotCount === 1 ? '' : 's'} · ${escapeEventText(pct)}</small>
+            </div>
+            <button type="button" class="btn-remove-pill" onclick="removeCourseById(${Number(c.id)})">Remove</button>
+          </div>`;
+      });
+    }
     html += `</div>`;
   }
   
@@ -2750,7 +3012,8 @@ async function removeCourseById(id) {
     addHistory(`Removed Course: ${course.name}`);
     saveToDatabase(); 
     renderUI(); 
-    openModal('removeCourse');
+    if (currentTab === 'settings') openSettingsTab('remove');
+    else openModal('removeCourse');
   }
 }
 
@@ -3229,7 +3492,7 @@ async function requestNotificationPermission(autoEnableDefaults = true) {
     }
     sendTestNotification();
   }
-  if (document.getElementById('settingsOverlay')?.classList.contains('active')) {
+  if (currentTab === 'settings') {
     openSettingsTab('notifications');
   }
 }

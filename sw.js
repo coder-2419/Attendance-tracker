@@ -1,4 +1,4 @@
-const CACHE_NAME = 'attendance-tracker-v26';
+const CACHE_NAME = 'attendance-tracker-v28';
 const APP_SHELL = [
   './',
   './index.html',
@@ -14,8 +14,17 @@ self.addEventListener('install', event => {
   event.waitUntil(
     caches.open(CACHE_NAME)
       .then(cache => Promise.allSettled(APP_SHELL.map(url => cache.add(url))))
-      .then(() => self.skipWaiting())
+      .then(() => {
+        if (!self.registration.active) return self.skipWaiting();
+        return undefined;
+      })
   );
+});
+
+self.addEventListener('message', event => {
+  if (event.data && event.data.type === 'SKIP_WAITING') {
+    self.skipWaiting();
+  }
 });
 
 self.addEventListener('activate', event => {
@@ -64,14 +73,33 @@ self.addEventListener('fetch', event => {
   );
 });
 
+self.addEventListener('push', event => {
+  let payload = {};
+  try { payload = event.data ? event.data.json() : {}; }
+  catch { payload = { notification: { title: 'Attendance Tracker', body: event.data ? event.data.text() : 'Class reminder' } }; }
+  const notif = payload.notification || payload.data || {};
+  const title = notif.title || 'Attendance Tracker';
+  const body = notif.body || 'Check your timetable and attendance.';
+  const targetUrl = notif.url || './';
+  event.waitUntil(
+    self.registration.showNotification(title, {
+      body,
+      icon: './icon-192.png',
+      badge: './icon-192.png',
+      data: { url: targetUrl }
+    })
+  );
+});
+
 self.addEventListener('notificationclick', event => {
   event.notification.close();
+  const targetUrl = event.notification?.data?.url || './';
   event.waitUntil(
     self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then(clientList => {
       for (const client of clientList) {
         if ('focus' in client) return client.focus();
       }
-      if (self.clients.openWindow) return self.clients.openWindow('./');
+      if (self.clients.openWindow) return self.clients.openWindow(targetUrl);
       return undefined;
     })
   );

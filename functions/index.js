@@ -1,5 +1,6 @@
 const crypto = require("crypto");
-const functions = require("firebase-functions");
+const functions = require("firebase-functions/v1");
+const { onSchedule } = require("firebase-functions/v2/scheduler");
 const admin = require("firebase-admin");
 
 if (!admin.apps.length) {
@@ -92,4 +93,108 @@ exports.autoVerifyUpiWebhook = functions.runWith({ secrets: ["UPI_WEBHOOK_SECRET
     console.error("Auto-verification error:", err);
     return res.status(500).send("Internal server error");
   }
+});
+
+function getLocalClockForZone(timeZone) {
+  const safeZone = timeZone || "UTC";
+  try {
+    const now = new Date();
+    const dateFmt = new Intl.DateTimeFormat("en-CA", { timeZone: safeZone, year: "numeric", month: "2-digit", day: "2-digit" });
+    const weekdayFmt = new Intl.DateTimeFormat("en-US", { timeZone: safeZone, weekday: "long" });
+    const timeFmt = new Intl.DateTimeFormat("en-GB", { timeZone: safeZone, hour: "2-digit", minute: "2-digit", hour12: false });
+    const dateStr = dateFmt.format(now);
+    const dayName = weekdayFmt.format(now);
+    const [hh, mm] = timeFmt.format(now).split(":").map(Number);
+    return { dateStr, dayName, nowMinutes: (hh || 0) * 60 + (mm || 0) };
+  } catch {
+    const now = new Date();
+    const days = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+    return {
+      dateStr: now.toISOString().slice(0, 10),
+      dayName: days[now.getUTCDay()],
+      nowMinutes: now.getUTCHours() * 60 + now.getUTCMinutes()
+    };
+  }
+}
+
+exports.sendAttendancePushReminders = onSchedule("every 5 minutes", async () => {
+  const snapshot = await db.collectionGroup("push_devices").get();
+  if (snapshot.empty) return;
+
+  const jobs = [];
+  snapshot.forEach(docSnap => {
+    const data = docSnap.data() || {};
+    const token = data.token;
+    const prefs = data.prefs || {};
+    if (!token || (!prefs.preClass && !prefs.endOfDay)) return;
+
+    const { dateStr, dayName, nowMinutes } = getLocalClockForZone(data.timeZone);
+    if (dayName === "Sunday") return;
+    if (data.stoppedDate && dateStr >= data.stoppedDate) return;
+    if (Array.isArray(data.holidays) && data.holidays.includes(dateStr)) return;
+
+    const existingSent = data.sentKeys && typeof data.sentKeys === "object" ? data.sentKeys : {};
+    const prunedSent = {};
+    Object.entries(existingSent).forEach(([k, v]) => {
+      if (k.startsWith(dateStr)) prunedSent[k] = v;
+    });
+
+    const slots = (data.weeklySlots && Array.isArray(data.weeklySlots[dayName])) ? data.weeklySlots[dayName] : [];
+    const notificationsToSend = [];
+
+    if (prefs.preClass) {
+      slots.forEach(slot => {
+        if (!slot || !slot.start) return;
+        const [sh, sm] = String(slot.start).split(":").map(Number);
+        const startMins = (sh || 0) * 60 + (sm || 0);
+        const diff = startMins - nowMinutes;
+        const key = `${dateStr}_pre_${slot.courseName || "cls"}_${slot.start}`;
+        if (diff > 0 && diff <= 10 && !prunedSent[key]) {
+          const meta = [slot.room, slot.professor].filter(Boolean).join(" · ");
+          notificationsToSend.push({
+            key,
+            title: `Class in ${diff} min: ${slot.courseName || "Class"}`,
+            body: `${slot.start}${meta ? ` · ${meta}` : ""}`
+          });
+        }
+      });
+    }
+
+    if (prefs.endOfDay && nowMinutes >= 17 * 60 && nowMinutes < 17 * 60 + 15) {
+      const eodKey = `${dateStr}_eod_daily`;
+      if (slots.length > 0 && !prunedSent[eodKey]) {
+        notificationsToSend.push({
+          key: eodKey,
+          title: "Check Today's Attendance",
+          body: "Open Attendance Tracker to review any unmarked classes before they finalize absent."
+        });
+      }
+    }
+
+    if (!notificationsToSend.length) return;
+    jobs.push((async () => {
+      let updated = false;
+      for (const item of notificationsToSend) {
+        try {
+          await admin.messaging().send({
+            token,
+            notification: { title: item.title, body: item.body },
+            webpush: { notification: { icon: "./icon-192.png", badge: "./icon-192.png" }, fcmOptions: { link: "./" } }
+          });
+          prunedSent[item.key] = true;
+          updated = true;
+        } catch (err) {
+          if (err?.code === "messaging/registration-token-not-registered" || err?.code === "messaging/invalid-registration-token") {
+            await docSnap.ref.delete().catch(() => {});
+            return;
+          }
+        }
+      }
+      if (updated) {
+        await docSnap.ref.update({ sentKeys: prunedSent, updatedAt: admin.firestore.FieldValue.serverTimestamp() }).catch(() => {});
+      }
+    })());
+  });
+
+  await Promise.allSettled(jobs);
 });

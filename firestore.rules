@@ -1,4 +1,53 @@
 rules_version = '2';
+
+// ===============================================================
+// Assumed Data Model
+// ===============================================================
+//
+// Collection: users
+// Document ID: {userId} (must match authenticated request.auth.uid)
+// Fields:
+//   - email: string (required, matches auth token email on create)
+//   - displayName: string (required on create, immutable on update)
+//   - role: string (required on create == 'student', immutable on update)
+//   - courses: list (required, max 100)
+//   - historyLog: list (required, max 50)
+//   - markedDates: list (required, max 2000)
+//   - academicCalendar: map | null (required)
+//   - targetPercentage: int (1..100) | null (required)
+//   - dailyMarks: map (required, max 12000 keys)
+//   - semesterArchive: map (required, max 8 keys)
+//   - currentSemester: string (required, max 40 chars)
+//   - defaultTimetable: map (required, max 100 keys)
+//   - manualHolidays: list (required, max 366)
+//   - events: list (optional, max 500)
+//   - profilePic: string (max 400000 chars) | null (optional)
+//   - profileMeta: map (max 5 keys; nickname <= 60 chars, branch <= 80 chars) | null (optional)
+//   - createdAt: timestamp (required on create == request.time, immutable on update)
+//   - lastUpdated: timestamp (optional on update == request.time)
+//
+// Subcollection: users/{userId}/push_devices
+// Document ID: {deviceId} (matches [A-Za-z0-9_-]{6,128} on write)
+// Fields:
+//   - token: string (required, 10..512 chars)
+//   - timeZone: string (required, max 80 chars)
+//   - prefs: map (optional, max 50 keys)
+//   - weeklySlots: map (optional, max 100 keys)
+//   - dayOrderSwaps: map (optional, max 100 keys)
+//   - extraClasses: map (optional, max 100 keys)
+//   - holidays: list (optional, max 400 items)
+//   - stoppedDate: string (max 64 chars) | null (optional)
+//   - sentKeys: map (optional, max 5000 keys)
+//   - updatedAt: timestamp (optional)
+//
+// Collection: shared_timetables
+// Document ID: {code} (matches TT-[0-9]{4})
+// Fields:
+//   - schedule: list (required, max 100)
+//   - createdAt: timestamp (required == request.time)
+//
+// ===============================================================
+
 service cloud.firestore {
   match /databases/{database}/documents {
     function signedIn() {
@@ -42,9 +91,42 @@ service cloud.firestore {
         && (!('profilePic' in data)
           || data.profilePic == null
           || (data.profilePic is string && data.profilePic.size() <= 400000))
+        && (!('profileMeta' in data)
+          || data.profileMeta == null
+          || (data.profileMeta is map
+            && data.profileMeta.keys().size() <= 5
+            && data.profileMeta.get('nickname', '') is string
+            && data.profileMeta.get('nickname', '').size() <= 60
+            && data.profileMeta.get('branch', '') is string
+            && data.profileMeta.get('branch', '').size() <= 80))
         && (!('createdAt' in data) || data.createdAt is timestamp)
         && (!('lastUpdated' in data)
           || (data.lastUpdated is timestamp && data.lastUpdated == request.time));
+    }
+
+    function validPushDeviceDocument(deviceId, data) {
+      return deviceId.matches('[A-Za-z0-9_-]{6,128}')
+        && data.keys().hasOnly([
+          'token', 'prefs', 'timeZone', 'weeklySlots',
+          'dayOrderSwaps', 'extraClasses',
+          'stoppedDate', 'holidays', 'sentKeys', 'updatedAt'
+        ])
+        && data.keys().hasAll(['token', 'timeZone'])
+        && data.token is string
+        && data.token.size() >= 10
+        && data.token.size() <= 512
+        && data.timeZone is string
+        && data.timeZone.size() <= 80
+        && (!('prefs' in data) || (data.prefs is map && data.prefs.keys().size() <= 50))
+        && (!('weeklySlots' in data) || (data.weeklySlots is map && data.weeklySlots.keys().size() <= 100))
+        && (!('dayOrderSwaps' in data) || (data.dayOrderSwaps is map && data.dayOrderSwaps.keys().size() <= 100))
+        && (!('extraClasses' in data) || (data.extraClasses is map && data.extraClasses.keys().size() <= 100))
+        && (!('holidays' in data) || (data.holidays is list && data.holidays.size() <= 400))
+        && (!('stoppedDate' in data)
+          || data.stoppedDate == null
+          || (data.stoppedDate is string && data.stoppedDate.size() <= 64))
+        && (!('sentKeys' in data) || (data.sentKeys is map && data.sentKeys.keys().size() <= 5000))
+        && (!('updatedAt' in data) || data.updatedAt is timestamp);
     }
 
     match /users/{userId} {
@@ -56,7 +138,7 @@ service cloud.firestore {
           'email', 'displayName', 'role', 'courses', 'historyLog',
           'markedDates', 'academicCalendar', 'targetPercentage', 'dailyMarks',
           'semesterArchive', 'currentSemester', 'defaultTimetable',
-          'manualHolidays', 'events', 'profilePic', 'createdAt'
+          'manualHolidays', 'events', 'profilePic', 'profileMeta', 'createdAt'
         ])
         && request.resource.data.keys().hasAll([
           'email', 'displayName', 'role', 'courses', 'historyLog',
@@ -77,10 +159,16 @@ service cloud.firestore {
           'email', 'courses', 'historyLog', 'markedDates',
           'academicCalendar', 'targetPercentage', 'dailyMarks',
           'semesterArchive', 'currentSemester', 'defaultTimetable',
-          'manualHolidays', 'events', 'profilePic', 'lastUpdated'
+          'manualHolidays', 'events', 'profilePic', 'profileMeta', 'lastUpdated'
         ]);
 
       allow delete: if false;
+
+      match /push_devices/{deviceId} {
+        allow get, list, delete: if ownsUser(userId);
+        allow create, update: if ownsUser(userId)
+          && validPushDeviceDocument(deviceId, request.resource.data);
+      }
     }
 
     match /shared_timetables/{code} {

@@ -61,8 +61,13 @@ const SEMESTER_KEY = 'attendance_active_semester_v1';
 const SEMESTERS_KEY = 'attendance_semester_archive_v1';
 const STOPPED_DATE_KEY = 'attendance_stopped_date_v1';
 const NOTES_KEY = 'attendance_class_notes_v1';
+const DAY_SWAPS_KEY = 'attendance_day_swaps_v1';
+const EXTRA_CLASSES_KEY = 'attendance_extra_classes_v1';
 const NOTIF_PREFS_KEY = 'attendance_notif_prefs_v1';
 const NOTIF_SENT_KEY = 'attendance_notif_sent_v1';
+const FCM_VAPID_KEY_STORE = 'attendance_fcm_vapid_v1';
+const FCM_TOKEN_KEY_STORE = 'attendance_fcm_token_v1';
+const FCM_DEVICE_ID_KEY = 'attendance_fcm_device_id_v1';
 let currentSemester = localStorage.getItem(SEMESTER_KEY) || 'Semester 1';
 if (currentSemester === 'Sem 1') {
   currentSemester = 'Semester 1';
@@ -124,11 +129,75 @@ let attendanceStoppedDate = getSemesterStoppedDate(currentSemester);
 let cloudSaveQueue = Promise.resolve();
 let cloudSyncNoticeTimer = null;
 
-function readClassNotes() {
-  try { return JSON.parse(localStorage.getItem(NOTES_KEY) || '{}') || {}; }
+function readJsonObject(key) {
+  try { return JSON.parse(localStorage.getItem(key) || '{}') || {}; }
   catch { return {}; }
 }
-let classNotes = readClassNotes();
+let classNotes = readJsonObject(NOTES_KEY);
+let dayOrderSwaps = readJsonObject(DAY_SWAPS_KEY);
+let extraClasses = readJsonObject(EXTRA_CLASSES_KEY);
+
+function readClassNotes() {
+  return readJsonObject(NOTES_KEY);
+}
+
+function getProfileMetaStorageKey() {
+  return `attendance_profile_meta_v1_${currentUser?.uid || 'guest'}`;
+}
+
+function getProfileMeta() {
+  const parsed = readJsonObject(getProfileMetaStorageKey());
+  return {
+    nickname: typeof parsed.nickname === 'string' ? parsed.nickname.trim() : '',
+    branch: typeof parsed.branch === 'string' ? parsed.branch.trim() : ''
+  };
+}
+
+function getSemesterDisplayLabel(sem = currentSemester, archiveObj = null) {
+  const archive = archiveObj || readJsonObject(SEMESTERS_KEY);
+  const custom = archive?.[sem]?.label;
+  return (typeof custom === 'string' && custom.trim()) ? custom.trim() : sem;
+}
+
+function getEffectiveDayForDate(dateStr, fallbackDayName = '') {
+  if (dateStr && dayOrderSwaps[dateStr]) return dayOrderSwaps[dateStr];
+  return fallbackDayName || getDateDayName(dateStr);
+}
+
+function getClassesForDate(dateStr, fallbackDayName = '') {
+  const effectiveDay = getEffectiveDayForDate(dateStr, fallbackDayName);
+  const list = [];
+  courses.forEach(c => {
+    (c.schedule?.[effectiveDay] || []).forEach(slot => {
+      list.push({
+        name: c.name,
+        start: slot.start,
+        end: slot.end,
+        room: slot.room || '',
+        professor: slot.professor || '',
+        id: c.id,
+        isExtra: false,
+        extraId: ''
+      });
+    });
+  });
+  const extras = (dateStr && Array.isArray(extraClasses[dateStr])) ? extraClasses[dateStr] : [];
+  extras.forEach(ex => {
+    const course = courses.find(c => String(c.id) === String(ex.courseId));
+    if (!course) return;
+    list.push({
+      name: course.name,
+      start: ex.start,
+      end: ex.end,
+      room: ex.room || '',
+      professor: ex.professor || '',
+      id: course.id,
+      isExtra: true,
+      extraId: ex.id
+    });
+  });
+  return list.sort((a, b) => a.start.localeCompare(b.start));
+}
 
 function readNotificationPrefs() {
   try {
@@ -144,12 +213,60 @@ function readNotificationPrefs() {
 }
 let notificationPrefs = readNotificationPrefs();
 let swRegistration = null;
+let pwaRefreshPending = false;
+
+function dismissPwaUpdateBanner() {
+  document.getElementById('pwaUpdateBanner')?.classList.remove('visible');
+}
+
+function applyPwaUpdate() {
+  pwaRefreshPending = true;
+  if (swRegistration?.waiting) {
+    swRegistration.waiting.postMessage({ type: 'SKIP_WAITING' });
+  } else {
+    window.location.reload();
+  }
+}
+
+function showPwaUpdateBanner(reg) {
+  if (reg) swRegistration = reg;
+  let banner = document.getElementById('pwaUpdateBanner');
+  if (!banner) {
+    banner = document.createElement('div');
+    banner.id = 'pwaUpdateBanner';
+    banner.className = 'pwa-update-banner';
+    banner.setAttribute('role', 'status');
+    banner.setAttribute('aria-live', 'polite');
+    banner.innerHTML = `
+      <span style="font-size:0.84rem; font-weight:700;">🔄 Update available</span>
+      <div class="pwa-update-actions">
+        <button type="button" class="pwa-update-btn" onclick="applyPwaUpdate()">Refresh</button>
+        <button type="button" class="pwa-dismiss-btn" aria-label="Dismiss update" onclick="dismissPwaUpdateBanner()">×</button>
+      </div>`;
+    document.body.appendChild(banner);
+  }
+  banner.classList.add('visible');
+}
 
 if ('serviceWorker' in navigator && location.protocol.startsWith('http')) {
   window.addEventListener('load', () => {
     navigator.serviceWorker.register('./sw.js').then(reg => {
       swRegistration = reg;
+      if (reg.waiting && navigator.serviceWorker.controller) {
+        showPwaUpdateBanner(reg);
+      }
+      reg.addEventListener('updatefound', () => {
+        const nextWorker = reg.installing;
+        nextWorker?.addEventListener('statechange', () => {
+          if (nextWorker.state === 'installed' && navigator.serviceWorker.controller) {
+            showPwaUpdateBanner(reg);
+          }
+        });
+      });
     }).catch(() => {});
+  });
+  navigator.serviceWorker.addEventListener('controllerchange', () => {
+    if (pwaRefreshPending) window.location.reload();
   });
 }
 
@@ -208,6 +325,17 @@ function applyUserDataToApp(data) {
     }
   }
 
+  if ('profileMeta' in data && currentUser) {
+    if (data.profileMeta && typeof data.profileMeta === 'object') {
+      localStorage.setItem(getProfileMetaStorageKey(), JSON.stringify({
+        nickname: typeof data.profileMeta.nickname === 'string' ? data.profileMeta.nickname : '',
+        branch: typeof data.profileMeta.branch === 'string' ? data.profileMeta.branch : ''
+      }));
+    } else if (data.profileMeta === null) {
+      localStorage.removeItem(getProfileMetaStorageKey());
+    }
+  }
+
   localStorage.setItem(DB_KEY, JSON.stringify(courses));
   localStorage.setItem(HISTORY_KEY, JSON.stringify(historyLog));
   localStorage.setItem(MARKED_DATES_KEY, JSON.stringify(markedDates));
@@ -221,7 +349,11 @@ function applyUserDataToApp(data) {
   attendanceStoppedDate = activeSemEntry.attendanceStoppedDate || null;
   setSemesterStoppedDate(attendanceStoppedDate, currentSemester);
   classNotes = (activeSemEntry.classNotes && typeof activeSemEntry.classNotes === 'object') ? activeSemEntry.classNotes : {};
+  dayOrderSwaps = (activeSemEntry.dayOrderSwaps && typeof activeSemEntry.dayOrderSwaps === 'object') ? activeSemEntry.dayOrderSwaps : {};
+  extraClasses = (activeSemEntry.extraClasses && typeof activeSemEntry.extraClasses === 'object') ? activeSemEntry.extraClasses : {};
   localStorage.setItem(NOTES_KEY, JSON.stringify(classNotes));
+  localStorage.setItem(DAY_SWAPS_KEY, JSON.stringify(dayOrderSwaps));
+  localStorage.setItem(EXTRA_CLASSES_KEY, JSON.stringify(extraClasses));
   updateMarkingToggleButton();
 }
 
@@ -456,6 +588,7 @@ let courses = loadFromDatabase();
 
 function snapshotSemester() {
   const { archive } = normalizeSemesterArchive(JSON.parse(localStorage.getItem(SEMESTERS_KEY) || '{}'));
+  const existingLabel = archive[currentSemester]?.label || '';
   archive[currentSemester] = JSON.parse(JSON.stringify({
     courses,
     dailyMarks: readDailyMarks(),
@@ -464,6 +597,9 @@ function snapshotSemester() {
     targetPercentage,
     attendanceStoppedDate,
     classNotes,
+    dayOrderSwaps,
+    extraClasses,
+    label: existingLabel,
     manualHolidays: getManualHolidayOverrides()
   }));
   localStorage.setItem(SEMESTERS_KEY, JSON.stringify(archive));
@@ -471,7 +607,7 @@ function snapshotSemester() {
 
 async function loadSemester(name) {
   if (!name || name === currentSemester) return;
-  const confirmed = await confirmDataChange(`Switch to ${name}`, true);
+  const confirmed = await confirmDataChange(`Switch to ${getSemesterDisplayLabel(name)}`, true);
   if (!confirmed) {
     const homeSelect = document.getElementById('homeSemesterSelect');
     if (homeSelect) homeSelect.value = currentSemester;
@@ -488,18 +624,22 @@ async function loadSemester(name) {
   localStorage.setItem(SEMESTER_KEY, name);
   const rawData = archive[name]
     ? JSON.parse(JSON.stringify(archive[name]))
-    : { courses: [], dailyMarks: {}, markedDates: [], academicCalendar: null, targetPercentage: null, attendanceStoppedDate: null, classNotes: {}, manualHolidays: [] };
+    : { courses: [], dailyMarks: {}, markedDates: [], academicCalendar: null, targetPercentage: null, attendanceStoppedDate: null, classNotes: {}, dayOrderSwaps: {}, extraClasses: {}, label: '', manualHolidays: [] };
   courses = Array.isArray(rawData.courses) ? rawData.courses : [];
   markedDates = Array.isArray(rawData.markedDates) ? rawData.markedDates : [];
   academicCalendar = rawData.academicCalendar || null;
   targetPercentage = rawData.targetPercentage || null;
   attendanceStoppedDate = rawData.attendanceStoppedDate || null;
   classNotes = (rawData.classNotes && typeof rawData.classNotes === 'object') ? rawData.classNotes : {};
+  dayOrderSwaps = (rawData.dayOrderSwaps && typeof rawData.dayOrderSwaps === 'object') ? rawData.dayOrderSwaps : {};
+  extraClasses = (rawData.extraClasses && typeof rawData.extraClasses === 'object') ? rawData.extraClasses : {};
   restoreManualHolidayOverrides(Array.isArray(rawData.manualHolidays) ? rawData.manualHolidays : []);
   localStorage.setItem(DB_KEY, JSON.stringify(courses));
   localStorage.setItem('daily_marks_v41', JSON.stringify(rawData.dailyMarks || {}));
   localStorage.setItem(MARKED_DATES_KEY, JSON.stringify(markedDates));
   localStorage.setItem(NOTES_KEY, JSON.stringify(classNotes));
+  localStorage.setItem(DAY_SWAPS_KEY, JSON.stringify(dayOrderSwaps));
+  localStorage.setItem(EXTRA_CLASSES_KEY, JSON.stringify(extraClasses));
   if (academicCalendar) localStorage.setItem(CALENDAR_KEY, JSON.stringify(academicCalendar)); else localStorage.removeItem(CALENDAR_KEY);
   if (targetPercentage) localStorage.setItem('target_percentage', targetPercentage); else localStorage.removeItem('target_percentage');
   setSemesterStoppedDate(attendanceStoppedDate, currentSemester);
@@ -567,9 +707,15 @@ function renderSemesterBarHtml() {
   return `
     <div class="home-semester-bar">
       <label class="home-semester-label" for="homeSemesterSelect">🎓 Semester</label>
-      <select id="homeSemesterSelect" onchange="loadSemester(this.value)">
-        ${choices.map(name => `<option value="${escapeEventAttribute(name)}" ${name === currentSemester ? 'selected' : ''}>${escapeEventText(name)}</option>`).join('')}
-      </select>
+      <div class="home-semester-controls">
+        <select id="homeSemesterSelect" onchange="loadSemester(this.value)">
+          ${choices.map(name => {
+            const label = getSemesterDisplayLabel(name, archive);
+            return `<option value="${escapeEventAttribute(name)}" ${name === currentSemester ? 'selected' : ''}>${escapeEventText(label)}</option>`;
+          }).join('')}
+        </select>
+        <button type="button" class="sem-rename-btn" onclick="openRenameSemesterModal()" title="Rename active semester label" aria-label="Rename active semester label">🏷️ Rename</button>
+      </div>
     </div>`;
 }
 
@@ -647,11 +793,22 @@ function saveToDatabase() {
       if (localStorage.getItem(pendingKey) === serializedSnapshot) {
         localStorage.removeItem(pendingKey);
       }
+      syncFcmDeviceToFirestore();
     }).catch(err => {
       console.error('Cloud save failed:', err);
       showCloudSyncNotice(`Saved on this device, but cloud sync failed (${err.code || err.message}). Your edit is queued to retry.`);
     });
   }
+}
+
+function syncProfileMetaToCloud(meta) {
+  if (!currentUser || !db) return;
+  db.collection('users').doc(currentUser.uid).set(
+    { profileMeta: meta, lastUpdated: firebase.firestore.FieldValue.serverTimestamp() },
+    { mergeFields: ['profileMeta', 'lastUpdated'] }
+  ).catch(err => {
+    console.warn('Profile label cloud sync skipped (publish updated firestore.rules):', err?.code || err?.message);
+  });
 }
 
 function addHistory(action) {
@@ -740,7 +897,10 @@ async function syncWithCloudNow() {
 
 window.addEventListener('online', () => { syncWithCloudNow(); });
 document.addEventListener('visibilitychange', () => {
-  if (document.visibilityState === 'visible') syncWithCloudNow();
+  if (document.visibilityState === 'visible') {
+    syncWithCloudNow();
+    swRegistration?.update?.().catch(() => {});
+  }
 });
 
 function listenToUserDocRealtime(uid) {
@@ -1317,36 +1477,34 @@ function getCalculatedAttendance() {
       const days = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
       const dayName = days[currDate.getDay()];
 
-      const isHoliday = (currDate.getDay() === 0) || 
+      const isHoliday = (currDate.getDay() === 0 && !dayOrderSwaps[dateStr]) || 
                         (academicCalendar.holidays && academicCalendar.holidays.includes(dateStr)) || 
                         (localStorage.getItem('holiday_' + dateStr) === 'true');
       const isFullDayMarked = markedDates.includes(dateStr);
       const isToday = (dateStr === todayStr);
 
       if (!isHoliday && !isAttendanceMarkingStopped(dateStr)) {
-        courses.forEach(course => {
-          if (course.schedule && course.schedule[dayName]) {
-            course.schedule[dayName].forEach(slot => {
-              const slotKey = `${dateStr}_${course.id}_${slot.start}`;
-              const slotMark = dailyMarks[slotKey];
+        const daySlots = getClassesForDate(dateStr, dayName);
+        daySlots.forEach(slot => {
+          const courseId = slot.id;
+          if (!calc[courseId]) return;
+          const slotKey = `${dateStr}_${courseId}_${slot.start}`;
+          const slotMark = dailyMarks[slotKey];
 
-              if (slotMark === 'cancelled') {
-                // Cancelled sessions do not contribute to attendance totals.
-                return;
-              } else if (slotMark === 'present') {
-                calc[course.id].p += 1;
-              } else if (slotMark === 'absent') {
-                calc[course.id].a += 1;
-              } else if (isFullDayMarked) {
-                calc[course.id].p += 1;
-              } else {
-                if (!isToday) {
-                  calc[course.id].a += 1;
-                } else if (nowStr > slot.end) { 
-                  calc[course.id].a += 1;
-                }
-              }
-            });
+          if (slotMark === 'cancelled') {
+            return;
+          } else if (slotMark === 'present') {
+            calc[courseId].p += 1;
+          } else if (slotMark === 'absent') {
+            calc[courseId].a += 1;
+          } else if (isFullDayMarked) {
+            calc[courseId].p += 1;
+          } else {
+            if (!isToday) {
+              calc[courseId].a += 1;
+            } else if (nowStr > slot.end) {
+              calc[courseId].a += 1;
+            }
           }
         });
       }
@@ -1396,12 +1554,9 @@ function toggleSlotAttendance(courseId, slotStart, clickedStatus, targetDateStr 
   
   // If editing a previously full-marked day away from present, preserve other slots before unmarking the day.
   if (markedDates.includes(dateStr) && clickedStatus !== 'present') {
-    const dayName = getDateDayName(dateStr);
-    courses.forEach(c => {
-      (c.schedule?.[dayName] || []).forEach(slot => {
-        const k = `${dateStr}_${c.id}_${slot.start}`;
-        if (!dailyMarks[k]) dailyMarks[k] = 'present';
-      });
+    getClassesForDate(dateStr).forEach(slot => {
+      const k = `${dateStr}_${slot.id}_${slot.start}`;
+      if (!dailyMarks[k]) dailyMarks[k] = 'present';
     });
     markedDates = markedDates.filter(d => d !== dateStr);
     localStorage.setItem(MARKED_DATES_KEY, JSON.stringify(markedDates));
@@ -1430,19 +1585,18 @@ function finalizeMissedClasses() {
   const todayName = getTodayString();
   const now = new Date();
   const nowStr = `${now.getHours().toString().padStart(2, '0')}:${now.getMinutes().toString().padStart(2, '0')}`;
-  if (todayName === 'Sunday' || isTodayHoliday() || isAttendanceMarkingStopped(todayStr)) return;
+  if ((todayName === 'Sunday' && !dayOrderSwaps[todayStr]) || isTodayHoliday() || isAttendanceMarkingStopped(todayStr)) return;
 
+  const todaySlots = getClassesForDate(todayStr, todayName);
   const dailyMarks = JSON.parse(localStorage.getItem('daily_marks_v41')) || {};
   if (markedDates.includes(todayStr)) {
     let repairedMarks = false;
-    courses.forEach(course => {
-      (course.schedule && course.schedule[todayName] || []).forEach(slot => {
-        const slotKey = `${todayStr}_${course.id}_${slot.start}`;
-        if (!dailyMarks[slotKey]) {
-          dailyMarks[slotKey] = 'present';
-          repairedMarks = true;
-        }
-      });
+    todaySlots.forEach(slot => {
+      const slotKey = `${todayStr}_${slot.id}_${slot.start}`;
+      if (!dailyMarks[slotKey]) {
+        dailyMarks[slotKey] = 'present';
+        repairedMarks = true;
+      }
     });
     if (repairedMarks) {
       localStorage.setItem('daily_marks_v41', JSON.stringify(dailyMarks));
@@ -1452,15 +1606,13 @@ function finalizeMissedClasses() {
   }
 
   let changed = false;
-  courses.forEach(course => {
-    (course.schedule && course.schedule[todayName] || []).forEach(slot => {
-      const slotKey = `${todayStr}_${course.id}_${slot.start}`;
-      // Leave current and future periods open for attendance marking.
-      if (!dailyMarks[slotKey] && nowStr >= slot.end) {
-        dailyMarks[slotKey] = 'absent';
-        changed = true;
-      }
-    });
+  todaySlots.forEach(slot => {
+    const slotKey = `${todayStr}_${slot.id}_${slot.start}`;
+    // Leave current and future periods open for attendance marking.
+    if (!dailyMarks[slotKey] && nowStr >= slot.end) {
+      dailyMarks[slotKey] = 'absent';
+      changed = true;
+    }
   });
   if (changed) {
     localStorage.setItem('daily_marks_v41', JSON.stringify(dailyMarks));
@@ -1469,21 +1621,16 @@ function finalizeMissedClasses() {
 }
 
 function checkAndAutoMarkDay(dateStr = getTodayDateString()) {
-  const dayName = getDateDayName(dateStr);
   if (markedDates.includes(dateStr)) return; 
 
   let dailyMarks = JSON.parse(localStorage.getItem('daily_marks_v41')) || {};
+  const daySlots = getClassesForDate(dateStr);
   let allPresent = true;
-  let totalClassesOnDay = 0;
+  const totalClassesOnDay = daySlots.length;
 
-  courses.forEach(c => {
-    if (c.schedule && c.schedule[dayName]) {
-      c.schedule[dayName].forEach(slot => {
-        totalClassesOnDay++;
-        const slotKey = `${dateStr}_${c.id}_${slot.start}`;
-        if (dailyMarks[slotKey] !== 'present') allPresent = false;
-      });
-    }
+  daySlots.forEach(slot => {
+    const slotKey = `${dateStr}_${slot.id}_${slot.start}`;
+    if (dailyMarks[slotKey] !== 'present') allPresent = false;
   });
 
   if (totalClassesOnDay > 0 && allPresent) {
@@ -1497,18 +1644,16 @@ function checkAndAutoMarkDay(dateStr = getTodayDateString()) {
 function markAllClassesPresent(targetDateStr = '') {
   const dateStr = targetDateStr || getActiveAttendanceDate() || getTodayDateString();
   const dayName = getDateDayName(dateStr);
-  if (dayName === 'Sunday' || isDateHoliday(dateStr)) return;
+  if ((dayName === 'Sunday' && !dayOrderSwaps[dateStr]) || isDateHoliday(dateStr)) return;
   if (isAttendanceMarkingStopped(dateStr)) {
     return alert("Attendance marking is stopped for this semester. Tap 'Start Marking Attendance' to resume.");
   }
-  const scheduledClasses = courses.flatMap(course =>
-    (course.schedule && course.schedule[dayName] || []).map(slot => ({ course, slot }))
-  );
+  const scheduledClasses = getClassesForDate(dateStr, dayName);
   if (!scheduledClasses.length) return;
 
   const dailyMarks = JSON.parse(localStorage.getItem('daily_marks_v41')) || {};
-  scheduledClasses.forEach(({ course, slot }) => {
-    dailyMarks[`${dateStr}_${course.id}_${slot.start}`] = 'present';
+  scheduledClasses.forEach(slot => {
+    dailyMarks[`${dateStr}_${slot.id}_${slot.start}`] = 'present';
   });
   localStorage.setItem('daily_marks_v41', JSON.stringify(dailyMarks));
   checkAndAutoMarkDay(dateStr);
@@ -1712,7 +1857,8 @@ function renderUI() {
       timeContainer.className = 'timetable-list';
 
       const isToday = activeEditDate === todayStr;
-      const isSunday = currentSelectedDay === 'Sunday';
+      const isSwappedDay = Boolean(activeEditDate && dayOrderSwaps[activeEditDate]);
+      const isSunday = currentSelectedDay === 'Sunday' && !isSwappedDay;
       const isDeclaredHoliday = Boolean(activeEditDate) && isDateHoliday(activeEditDate);
       const isCustomDate = Boolean(activeEditDate) && activeEditDate !== todayStr;
       const dateBannerHtml = isCustomDate ? (() => {
@@ -1726,33 +1872,38 @@ function renderUI() {
               : '';
         return `<div class="editing-date-banner"><span>📅 Editing attendance for <strong>${escapeEventText(pretty)}</strong>${escapeEventText(outsideNote)}</span><button type="button" onclick="selectAttendanceDate(getTodayDateString())">Back to Today</button></div>`;
       })() : '';
+      const swapBannerHtml = isSwappedDay ? `
+        <div class="day-swap-banner">
+          <span>⇄ Following <strong>${escapeEventText(dayOrderSwaps[activeEditDate])}</strong>’s timetable on ${escapeEventText(activeEditDate)}</span>
+          <button type="button" data-date="${escapeEventAttribute(activeEditDate)}" onclick="clearDayOrderSwap(this.dataset.date)">Reset Day</button>
+        </div>` : '';
+      const specialActionsHtml = activeEditDate ? `
+        <div class="timetable-special-actions">
+          <button type="button" class="timetable-special-btn" data-date="${escapeEventAttribute(activeEditDate)}" onclick="openExtraClassModal(this.dataset.date)">＋ Extra Class</button>
+          <button type="button" class="timetable-special-btn" data-date="${escapeEventAttribute(activeEditDate)}" onclick="openDayOrderSwapModal(this.dataset.date)">⇄ Day-Order Swap</button>
+        </div>` : '';
       
       const now = new Date(); 
       const currentTime = `${now.getHours().toString().padStart(2, '0')}:${now.getMinutes().toString().padStart(2, '0')}`;
 
       if (isSunday || isDeclaredHoliday) {
         const holidayMsg = isSunday ? 'SUNDAY IS A HOLIDAY' : (isToday ? 'TODAY IS A HOLIDAY' : `${activeEditDate} IS A HOLIDAY`);
-        timeContainer.innerHTML = `${dateBannerHtml}<div class="holiday-banner"><p style="color:var(--absent-btn); font-size:1.15rem; font-weight:800;">🏖️ ${escapeEventText(holidayMsg)}</p></div>`;
+        timeContainer.innerHTML = `${dateBannerHtml}${specialActionsHtml}<div class="holiday-banner"><p style="color:var(--absent-btn); font-size:1.15rem; font-weight:800;">🏖️ ${escapeEventText(holidayMsg)}</p></div>`;
       } else {
-        let todaysClasses = [];
-        courses.forEach(c => { 
-          if (c.schedule && c.schedule[currentSelectedDay]) {
-            c.schedule[currentSelectedDay].forEach(slot => { 
-              todaysClasses.push({ name: c.name, start: slot.start, end: slot.end, room: slot.room || '', professor: slot.professor || '', id: c.id }); 
-            });
-          }
-        });
+        const todaysClasses = activeEditDate
+          ? getClassesForDate(activeEditDate, currentSelectedDay)
+          : getClassesForDate('', currentSelectedDay);
         
         if (todaysClasses.length === 0) {
-          timeContainer.innerHTML = `${dateBannerHtml}<p style="color:var(--text-sub); text-align:center; padding:25px;">No classes scheduled for ${currentSelectedDay}.</p>`;
+          timeContainer.innerHTML = `${dateBannerHtml}${swapBannerHtml}${specialActionsHtml}<p style="color:var(--text-sub); text-align:center; padding:25px;">No classes scheduled for ${escapeEventText(isSwappedDay ? dayOrderSwaps[activeEditDate] : currentSelectedDay)}.</p>`;
         } else {
           todaysClasses.sort((a, b) => a.start.localeCompare(b.start));
-          let html = dateBannerHtml;
+          let html = dateBannerHtml + swapBannerHtml + specialActionsHtml;
           const markingStoppedOnDate = Boolean(activeEditDate) && isAttendanceMarkingStopped(activeEditDate);
           const dailyMarks = JSON.parse(localStorage.getItem('daily_marks_v41')) || {};
           const isFullDayMarked = Boolean(activeEditDate) && markedDates.includes(activeEditDate);
           if (markingStoppedOnDate) {
-            html += `<div class="marking-paused-banner">⏸️ Attendance marking stopped from ${escapeEventText(attendanceStoppedDate)} for ${escapeEventText(currentSemester)}. Tap <strong>Start Marking Attendance</strong> to resume.</div>`;
+            html += `<div class="marking-paused-banner">⏸️ Attendance marking stopped from ${escapeEventText(attendanceStoppedDate)} for ${escapeEventText(getSemesterDisplayLabel(currentSemester))}. Tap <strong>Start Marking Attendance</strong> to resume.</div>`;
           } else if (activeEditDate) {
             const presentCount = todaysClasses.filter(cls => {
               const m = dailyMarks[`${activeEditDate}_${cls.id}_${cls.start}`];
@@ -1772,6 +1923,10 @@ function renderUI() {
             const safeDateAttr = escapeEventAttribute(activeEditDate);
             const metaText = [cls.room, cls.professor].filter(Boolean).join(' · ');
             const metaHtml = metaText ? `<div class="timeline-meta">${escapeEventText(metaText)}</div>` : '';
+            const extraBadgeHtml = cls.isExtra ? `<span class="timeline-extra-badge">Extra</span>` : '';
+            const removeExtraBtnHtml = cls.isExtra && activeEditDate
+              ? `<button type="button" class="btn-remove-extra" data-date="${safeDateAttr}" data-extra-id="${escapeEventAttribute(cls.extraId)}" onclick="removeExtraClass(this.dataset.date, this.dataset.extraId)">Remove</button>`
+              : '';
 
             if (activeEditDate) {
               let slotKey = `${activeEditDate}_${cls.id}_${cls.start}`;
@@ -1816,7 +1971,7 @@ function renderUI() {
             html += `
               <div class="timeline-card ${status}">
                 <div>
-                  <div class="timeline-time">${indicator}${format12Hour(cls.start)} - ${format12Hour(cls.end)}</div>
+                  <div class="timeline-time">${indicator}${format12Hour(cls.start)} - ${format12Hour(cls.end)}${extraBadgeHtml}${removeExtraBtnHtml}</div>
                   <div class="timeline-course">${escapeEventText(cls.name)}</div>
                   ${metaHtml}
                 </div>
@@ -1850,23 +2005,105 @@ function renderUI() {
   const overallPercentage = summaryTotal ? Math.round(summary.present / summaryTotal * 100) : 0;
   listContainer.innerHTML += `<section class="attendance-overview" aria-label="Overall attendance summary"><div><span class="overview-label">Overall attendance</span><strong class="overview-value">${overallPercentage}<span>%</span></strong></div><div class="overview-stat"><span>Classes attended</span><strong>${summary.present}<small> / ${summaryTotal}</small></strong></div><div class="overview-stat"><span>Target</span><strong>${targetPercentage ? `${targetPercentage}%` : 'Not set'}</strong></div></section>${renderAnalyticsHeatmapHtml()}<h2 class="course-list-title">Course attendance</h2>`;
 
-  courses.forEach(course => {
+  listContainer.innerHTML += `
+    <div class="course-filter-bar" aria-label="Filter and sort courses">
+      <div class="course-filter-top">
+        <input id="courseSearchInput" class="course-search-input" type="search" value="${escapeEventAttribute(courseSearchQuery)}" placeholder="🔍 Search courses..." oninput="updateCourseSearch(this.value)">
+        <select id="courseSortSelect" class="course-sort-select" aria-label="Sort courses" onchange="updateCourseSort(this.value)">
+          <option value="default" ${courseSortBy === 'default' ? 'selected' : ''}>Default Order</option>
+          <option value="risk" ${courseSortBy === 'risk' ? 'selected' : ''}>At Risk First (Low %)</option>
+          <option value="safe" ${courseSortBy === 'safe' ? 'selected' : ''}>Safe First (High %)</option>
+          <option value="name" ${courseSortBy === 'name' ? 'selected' : ''}>Name (A–Z)</option>
+        </select>
+      </div>
+      <div class="course-filter-chips">
+        <button type="button" class="course-filter-chip ${courseRiskFilter === 'all' ? 'active' : ''}" onclick="updateCourseRiskFilter('all')">All (${courses.length})</button>
+        <button type="button" class="course-filter-chip ${courseRiskFilter === 'risk' ? 'active' : ''}" onclick="updateCourseRiskFilter('risk')">⚠️ At Risk</button>
+        <button type="button" class="course-filter-chip ${courseRiskFilter === 'safe' ? 'active' : ''}" onclick="updateCourseRiskFilter('safe')">✅ Safe</button>
+      </div>
+    </div>
+    <div id="courseCardsContainer" class="course-cards-container"></div>`;
+
+  renderFilteredCourseCards(baseStats, holidayMode);
+  listContainer.innerHTML += renderGithubAuthorBannerHtml();
+}
+
+let courseSortBy = 'default';
+let courseRiskFilter = 'all';
+let courseSearchQuery = '';
+
+function updateCourseSearch(val) {
+  courseSearchQuery = String(val || '');
+  renderFilteredCourseCards();
+}
+
+function updateCourseSort(val) {
+  courseSortBy = val || 'default';
+  renderFilteredCourseCards();
+}
+
+function updateCourseRiskFilter(val) {
+  courseRiskFilter = val || 'all';
+  document.querySelectorAll('.course-filter-chip').forEach((btn, idx) => {
+    const map = ['all', 'risk', 'safe'];
+    btn.classList.toggle('active', map[idx] === courseRiskFilter);
+  });
+  renderFilteredCourseCards();
+}
+
+function renderFilteredCourseCards(cachedStats = null, cachedHolidayMode = null) {
+  const container = document.getElementById('courseCardsContainer');
+  if (!container) return;
+  const holidayMode = cachedHolidayMode ?? (isTodayHoliday() || getTodayString() === 'Sunday');
+  const baseStats = cachedStats || getCalculatedAttendance();
+
+  const items = courses.map((course, idx) => {
     const totalPresent = Math.max(0, (baseStats[course.id]?.p || 0) + (course.present || 0));
     const totalAbsent = Math.max(0, (baseStats[course.id]?.a || 0) + (course.absent || 0));
     const total = totalPresent + totalAbsent;
-    
-    const percentage = total === 0 ? 0 : Math.round((totalPresent / total) * 100);
+    const rawPct = total === 0 ? 0 : (totalPresent / total) * 100;
+    const percentage = total === 0 ? 0 : Math.round(rawPct);
+    const isAtRisk = Boolean(targetPercentage && total > 0 && rawPct < targetPercentage);
+    return { course, idx, totalPresent, totalAbsent, total, rawPct, percentage, isAtRisk };
+  });
+
+  const q = courseSearchQuery.trim().toLowerCase();
+  const filtered = items.filter(it => {
+    if (q && !it.course.name.toLowerCase().includes(q) && !(it.course.code || '').toLowerCase().includes(q)) return false;
+    if (courseRiskFilter === 'risk') return it.isAtRisk;
+    if (courseRiskFilter === 'safe') return !it.isAtRisk;
+    return true;
+  });
+
+  if (courseSortBy === 'risk') {
+    filtered.sort((a, b) => a.rawPct - b.rawPct || a.idx - b.idx);
+  } else if (courseSortBy === 'safe') {
+    filtered.sort((a, b) => b.rawPct - a.rawPct || a.idx - b.idx);
+  } else if (courseSortBy === 'name') {
+    filtered.sort((a, b) => a.course.name.localeCompare(b.course.name));
+  }
+
+  if (!filtered.length) {
+    container.innerHTML = `
+      <div class="empty-courses" style="padding:18px;">
+        <p style="margin:0;">No courses match the selected filter.</p>
+        <button type="button" class="weekly-planner-btn" onclick="courseSearchQuery='';courseRiskFilter='all';courseSortBy='default';renderUI();">Clear filters</button>
+      </div>`;
+    return;
+  }
+
+  container.innerHTML = filtered.map(({ course, totalPresent, totalAbsent, total, percentage }) => {
     const dashOffset = (2 * Math.PI * 34) - ((percentage / 100) * (2 * Math.PI * 34));
     const safeCourseId = Number(course.id);
     const courseNoteCount = getCourseNotes(course.id).length;
     const notesChipHtml = courseNoteCount > 0
       ? `<button type="button" class="course-notes-chip" onclick="event.stopPropagation(); openCourseNotesModal(${safeCourseId})">📝 ${courseNoteCount} class note${courseNoteCount === 1 ? '' : 's'}</button>`
       : '';
-    let actionHTML = holidayMode 
+    const actionHTML = holidayMode 
       ? `<div class="action-bar" id="action-${safeCourseId}"><span style="font-weight: 800; color: var(--absent-btn);">HOLIDAY</span></div>` 
       : `<div class="action-bar" id="action-${safeCourseId}"><button class="btn-present" onclick="markAttendance(${safeCourseId}, 'present')">PRESENT</button><button class="btn-absent" onclick="markAttendance(${safeCourseId}, 'absent')">ABSENT</button></div>`;
 
-    listContainer.innerHTML += `
+    return `
       <div class="course-card-wrapper">
         <div class="course-card" role="button" tabindex="0" aria-label="${escapeEventAttribute(course.name)}: ${percentage}% attendance. Show marking actions" onclick="toggleActionBar(${safeCourseId})" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();toggleActionBar(${safeCourseId})}">
           <div class="progress-circle">
@@ -1885,8 +2122,7 @@ function renderUI() {
         </div>
         ${actionHTML}
       </div>`;
-  });
-  listContainer.innerHTML += renderGithubAuthorBannerHtml();
+  }).join('');
 }
 
 function openWhatIfSimulator() {
@@ -2436,12 +2672,15 @@ function renderSettingsHub() {
   const hub = document.getElementById('settingsHub');
   if (!hub) return;
 
-  const rawName = currentUser?.displayName || 'Student';
+  const profileMeta = getProfileMeta();
+  const rawName = profileMeta.nickname || currentUser?.displayName || 'Student';
   const displayName = rawName.trim() || 'Student';
+  const semLabel = getSemesterDisplayLabel(currentSemester);
   const shortUid = (currentUser?.uid || 'LOCAL01').slice(0, 10).toUpperCase();
   const joinedStr = currentUser?.metadata?.creationTime
     ? `joined ${new Date(currentUser.metadata.creationTime).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' })}`
-    : `${currentSemester}`;
+    : semLabel;
+  const subParts = [profileMeta.branch, joinedStr, semLabel].filter(Boolean).join(' · ');
   const customPic = getCustomProfilePic();
   const avatarInner = customPic
     ? `<img class="mochy-id-avatar" src="${escapeEventAttribute(customPic)}" alt="${escapeEventAttribute(displayName)}">`
@@ -2496,7 +2735,7 @@ function renderSettingsHub() {
   hub.innerHTML = `
     <div class="mochy-hub-left">
       <section class="mochy-hero-card">
-        <div class="mochy-hero-watermark" aria-hidden="true">${escapeEventText(currentSemester.toUpperCase())}</div>
+        <div class="mochy-hero-watermark" aria-hidden="true">${escapeEventText(semLabel.toUpperCase())}</div>
         <div class="mochy-hero-top">
           <span class="mochy-app-mark" aria-hidden="true">✓</span>
           <h3 class="mochy-greeting">Hello again, ${escapeEventText(displayName)}!</h3>
@@ -2505,17 +2744,18 @@ function renderSettingsHub() {
           <div class="mochy-id-main">
             <div class="mochy-id-tag-row">
               <span>PROFILE USR#${escapeEventText(shortUid)}</span>
+              <button type="button" class="mochy-id-action-pill" onclick="openProfileLabelModal()">Edit ID &amp; Sem</button>
             </div>
             <div class="mochy-id-body">
               ${avatarHtml}
               <div class="mochy-id-info">
                 <span class="mochy-id-kicker">ID CARD OF</span>
                 <strong class="mochy-id-name">${escapeEventText(displayName)}</strong>
-                <span class="mochy-id-sub">${escapeEventText(joinedStr)} · ${escapeEventText(currentSemester)}</span>
+                <span class="mochy-id-sub">${escapeEventText(subParts)}</span>
               </div>
             </div>
           </div>
-          <div class="mochy-card-spine" aria-hidden="true"><span class="mochy-spine-track"><span class="mochy-spine-marquee">${escapeEventText(currentSemester)}</span><span class="mochy-spine-marquee" aria-hidden="true">${escapeEventText(currentSemester)}</span></span></div>
+          <div class="mochy-card-spine" aria-hidden="true"><span class="mochy-spine-track"><span class="mochy-spine-marquee">${escapeEventText(semLabel)}</span><span class="mochy-spine-marquee" aria-hidden="true">${escapeEventText(semLabel)}</span></span></div>
         </div>
       </section>
 
@@ -2599,6 +2839,9 @@ function openSettingsTab(tab) {
   if (tab === 'notifications') {
     const perm = ('Notification' in window) ? Notification.permission : 'unsupported';
     const permLabel = perm === 'granted' ? 'Enabled' : perm === 'denied' ? 'Blocked in browser' : perm === 'default' ? 'Not enabled yet' : 'Not supported';
+    const savedVapid = localStorage.getItem(FCM_VAPID_KEY_STORE) || '';
+    const fcmActive = Boolean(localStorage.getItem(FCM_TOKEN_KEY_STORE));
+    const fcmSupported = typeof firebase !== 'undefined' && typeof firebase.messaging === 'function' && 'serviceWorker' in navigator;
     panel.innerHTML = `
       <section class="settings-tool-section">
         <h3>Smart Reminders &amp; Alerts</h3>
@@ -2626,6 +2869,32 @@ function openSettingsTab(tab) {
             <span><strong>Low-attendance alert</strong><br><small style="color:var(--text-sub);">Daily warning when any course falls below target %</small></span>
             <input type="checkbox" ${notificationPrefs.lowAttendance ? 'checked' : ''} onchange="updateNotificationPref('lowAttendance', this.checked)">
           </label>
+          <div class="fcm-setup-box">
+            <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap;">
+              <div>
+                <h4 style="margin:0;">Background Push (FCM · Free Plan)</h4>
+                <small style="color:var(--text-sub);">Works on Firebase Spark free plan using GitHub Actions scheduled push when the tab is closed.</small>
+              </div>
+              <span class="notif-status-pill">${fcmActive ? 'FCM Active' : (fcmSupported ? 'Optional' : 'Browser unsupported')}</span>
+            </div>
+            ${fcmSupported ? `
+              <div class="fcm-vapid-row">
+                <input id="fcmVapidInput" type="text" value="${escapeEventAttribute(savedVapid)}" placeholder="Firebase Web Push VAPID key (from Firebase Console)">
+                ${fcmActive
+                  ? `<button type="button" class="btn-absent" onclick="disableFcmBackgroundPush()">Disconnect Push</button>`
+                  : `<button type="button" class="btn-present" onclick="enableFcmBackgroundPush()">Enable Background Push</button>`}
+              </div>
+            ` : ''}
+          </div>
+          <div class="fcm-setup-box">
+            <div style="display:flex; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap;">
+              <div>
+                <h4 style="margin:0;">Calendar Alarms (.ics · Zero Setup)</h4>
+                <small style="color:var(--text-sub);">100% free &amp; offline: import classes with 10-min alerts into Google, Apple, or phone Calendar.</small>
+              </div>
+              <button type="button" class="weekly-planner-btn" onclick="exportTimetableIcs()">📅 Export .ics Alarms</button>
+            </div>
+          </div>
         </div>
       </section>`;
     return;
@@ -3527,7 +3796,7 @@ function computeAttendanceAnalytics() {
   while (curr <= endObj) {
     const dateStr = `${curr.getFullYear()}-${String(curr.getMonth() + 1).padStart(2, '0')}-${String(curr.getDate()).padStart(2, '0')}`;
     const dayName = daysOfWeek[curr.getDay()];
-    const isHoliday = curr.getDay() === 0 ||
+    const isHoliday = (curr.getDay() === 0 && !dayOrderSwaps[dateStr]) ||
       Boolean(academicCalendar?.holidays?.includes(dateStr)) ||
       localStorage.getItem('holiday_' + dateStr) === 'true' ||
       isAttendanceMarkingStopped(dateStr);
@@ -3539,14 +3808,12 @@ function computeAttendanceAnalytics() {
     let activeSlots = 0;
 
     if (!isHoliday) {
-      courses.forEach(course => {
-        (course.schedule?.[dayName] || []).forEach(slot => {
-          const slotMark = dailyMarks[`${dateStr}_${course.id}_${slot.start}`];
-          if (slotMark === 'cancelled') return;
-          activeSlots++;
-          if (isFullMarked || slotMark === 'present') presentCount++;
-          else if (slotMark === 'absent' || !isToday || nowStr > slot.end) absentCount++;
-        });
+      getClassesForDate(dateStr, dayName).forEach(slot => {
+        const slotMark = dailyMarks[`${dateStr}_${slot.id}_${slot.start}`];
+        if (slotMark === 'cancelled') return;
+        activeSlots++;
+        if (isFullMarked || slotMark === 'present') presentCount++;
+        else if (slotMark === 'absent' || !isToday || nowStr > slot.end) absentCount++;
       });
     }
 
@@ -3805,6 +4072,227 @@ function updateNotificationPref(key, enabled) {
   if (enabled && 'Notification' in window && Notification.permission === 'default') {
     requestNotificationPermission(false);
   }
+  syncFcmDeviceToFirestore();
+}
+
+function getFcmDeviceId() {
+  let id = localStorage.getItem(FCM_DEVICE_ID_KEY);
+  if (!id || !/^[A-Za-z0-9_-]{8,64}$/.test(id)) {
+    id = `dev_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
+    localStorage.setItem(FCM_DEVICE_ID_KEY, id);
+  }
+  return id;
+}
+
+function getWeeklySlotsSummary() {
+  const days = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+  const summary = {};
+  days.forEach(d => {
+    const slots = [];
+    courses.forEach(c => {
+      (c.schedule?.[d] || []).forEach(s => {
+        slots.push({ courseName: c.name, start: s.start, end: s.end, room: s.room || '', professor: s.professor || '' });
+      });
+    });
+    if (slots.length) summary[d] = slots;
+  });
+  return summary;
+}
+
+function getExtraClassesSummary() {
+  const out = {};
+  Object.entries(extraClasses || {}).forEach(([dateStr, list]) => {
+    if (!Array.isArray(list) || !list.length) return;
+    const mapped = list
+      .filter(ex => ex && ex.start)
+      .map(ex => {
+        const course = courses.find(c => String(c.id) === String(ex.courseId));
+        return {
+          courseName: course ? course.name : 'Extra Class',
+          start: ex.start,
+          end: ex.end || ex.start,
+          room: ex.room || '',
+          professor: ex.professor || ''
+        };
+      });
+    if (mapped.length) out[dateStr] = mapped;
+  });
+  return out;
+}
+
+function escapeIcsText(val) {
+  return String(val || '')
+    .replace(/\\/g, '\\\\')
+    .replace(/\r?\n/g, '\\n')
+    .replace(/,/g, '\\,')
+    .replace(/;/g, '\\;');
+}
+
+function buildIcsContent() {
+  const dayNames = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+  const rruleDays = { Monday: 'MO', Tuesday: 'TU', Wednesday: 'WE', Thursday: 'TH', Friday: 'FR', Saturday: 'SA' };
+  const baseDateStr = (academicCalendar?.startDate && /^\d{4}-\d{2}-\d{2}$/.test(academicCalendar.startDate))
+    ? academicCalendar.startDate
+    : getTodayDateString();
+  const baseDate = new Date(`${baseDateStr}T00:00:00`);
+  const untilSuffix = (academicCalendar?.endDate && /^\d{4}-\d{2}-\d{2}$/.test(academicCalendar.endDate))
+    ? `;UNTIL=${academicCalendar.endDate.replace(/-/g, '')}T235959Z`
+    : '';
+  const stamp = new Date().toISOString().replace(/[-:]/g, '').replace(/\.\d{3}Z$/, 'Z');
+  const lines = [
+    'BEGIN:VCALENDAR',
+    'VERSION:2.0',
+    'PRODID:-//Attendance Tracker//Timetable Reminders//EN',
+    'CALSCALE:GREGORIAN',
+    'METHOD:PUBLISH'
+  ];
+
+  const pushEvent = ({ uid, ymd, start, end, summary, location, description, rrule }) => {
+    const startCompact = `${ymd}${String(start).replace(':', '')}00`;
+    const endCompact = `${ymd}${String(end || start).replace(':', '')}00`;
+    lines.push(
+      'BEGIN:VEVENT',
+      `UID:${uid}@attendance-tracker.local`,
+      `DTSTAMP:${stamp}`,
+      `DTSTART:${startCompact}`,
+      `DTEND:${endCompact}`,
+      ...(rrule ? [`RRULE:${rrule}`] : []),
+      `SUMMARY:${escapeIcsText(summary)}`,
+      ...(location ? [`LOCATION:${escapeIcsText(location)}`] : []),
+      ...(description ? [`DESCRIPTION:${escapeIcsText(description)}`] : []),
+      'BEGIN:VALARM',
+      'TRIGGER:-PT10M',
+      'ACTION:DISPLAY',
+      `DESCRIPTION:${escapeIcsText(`${summary} starts in 10 minutes`)}`,
+      'END:VALARM',
+      'END:VEVENT'
+    );
+  };
+
+  courses.forEach(course => {
+    Object.entries(course.schedule || {}).forEach(([day, slots]) => {
+      const targetIdx = dayNames.indexOf(day);
+      const byDay = rruleDays[day];
+      if (targetIdx < 0 || !byDay || !Array.isArray(slots)) return;
+      const offsetDays = (targetIdx - baseDate.getDay() + 7) % 7;
+      const firstDate = new Date(baseDate);
+      firstDate.setDate(firstDate.getDate() + offsetDays);
+      const ymd = `${firstDate.getFullYear()}${String(firstDate.getMonth() + 1).padStart(2, '0')}${String(firstDate.getDate()).padStart(2, '0')}`;
+      slots.forEach((slot, idx) => {
+        if (!slot?.start) return;
+        pushEvent({
+          uid: `course-${course.id}-${byDay}-${idx}-${String(slot.start).replace(':', '')}`,
+          ymd,
+          start: slot.start,
+          end: slot.end || slot.start,
+          summary: course.name,
+          location: slot.room || '',
+          description: slot.professor ? `Professor: ${slot.professor}` : 'Scheduled lecture',
+          rrule: `FREQ=WEEKLY;BYDAY=${byDay}${untilSuffix}`
+        });
+      });
+    });
+  });
+
+  Object.entries(extraClasses || {}).forEach(([dateStr, list]) => {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(dateStr) || !Array.isArray(list)) return;
+    const ymd = dateStr.replace(/-/g, '');
+    list.forEach((ex, idx) => {
+      if (!ex?.start) return;
+      const course = courses.find(c => String(c.id) === String(ex.courseId));
+      pushEvent({
+        uid: `extra-${dateStr}-${ex.id || idx}`,
+        ymd,
+        start: ex.start,
+        end: ex.end || ex.start,
+        summary: `${course ? course.name : 'Extra Class'} (Extra)`,
+        location: ex.room || '',
+        description: ex.professor ? `Professor: ${ex.professor}` : 'One-off makeup class'
+      });
+    });
+  });
+
+  lines.push('END:VCALENDAR');
+  return `${lines.join('\r\n')}\r\n`;
+}
+
+function exportTimetableIcs() {
+  if (!courses.length) return alert('Add courses to your timetable before exporting calendar alarms.');
+  const content = buildIcsContent();
+  if (!content.includes('BEGIN:VEVENT')) return alert('No scheduled class slots found to export.');
+  const blob = new Blob([content], { type: 'text/calendar;charset=utf-8' });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = 'attendance-timetable-alarms.ics';
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  URL.revokeObjectURL(url);
+  showCloudSyncNotice('Exported timetable with 10-min pre-class alarms (.ics).');
+}
+
+function syncFcmDeviceToFirestore() {
+  const token = localStorage.getItem(FCM_TOKEN_KEY_STORE);
+  if (!token || !currentUser || !db) return;
+  const deviceId = getFcmDeviceId();
+  const tz = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
+  db.collection('users').doc(currentUser.uid).collection('push_devices').doc(deviceId).set({
+    token,
+    prefs: { ...notificationPrefs },
+    timeZone: tz,
+    weeklySlots: getWeeklySlotsSummary(),
+    dayOrderSwaps: (dayOrderSwaps && typeof dayOrderSwaps === 'object') ? dayOrderSwaps : {},
+    extraClasses: getExtraClassesSummary(),
+    stoppedDate: getSemesterStoppedDate(currentSemester) || null,
+    holidays: [...getManualHolidayOverrides(), ...(academicCalendar?.holidays || [])].slice(0, 400),
+    updatedAt: firebase.firestore.FieldValue.serverTimestamp()
+  }, { merge: true }).catch(err => {
+    console.warn('FCM device sync skipped:', err?.code || err?.message || err);
+  });
+}
+
+async function enableFcmBackgroundPush() {
+  if (!requireSignedIn()) return;
+  if (typeof firebase === 'undefined' || typeof firebase.messaging !== 'function') {
+    return alert('Firebase Messaging SDK is unavailable.');
+  }
+  const vapidInput = document.getElementById('fcmVapidInput');
+  const vapidKey = (vapidInput?.value || localStorage.getItem(FCM_VAPID_KEY_STORE) || '').trim();
+  if (!vapidKey) {
+    return alert('Paste your Firebase Web Push VAPID key from Firebase Console → Cloud Messaging first.');
+  }
+  localStorage.setItem(FCM_VAPID_KEY_STORE, vapidKey);
+  try {
+    if ('Notification' in window && Notification.permission !== 'granted') {
+      const perm = await Notification.requestPermission();
+      if (perm !== 'granted') return alert('Notification permission is required for background push.');
+    }
+    const reg = swRegistration || await navigator.serviceWorker.ready;
+    const messaging = firebase.messaging();
+    const token = await messaging.getToken({ vapidKey, serviceWorkerRegistration: reg });
+    if (!token) return alert('Could not obtain an FCM device token. Verify your VAPID key and HTTPS/localhost origin.');
+    localStorage.setItem(FCM_TOKEN_KEY_STORE, token);
+    if (!notificationPrefs.preClass && !notificationPrefs.endOfDay) {
+      notificationPrefs.preClass = true;
+      localStorage.setItem(NOTIF_PREFS_KEY, JSON.stringify(notificationPrefs));
+    }
+    syncFcmDeviceToFirestore();
+    showCloudSyncNotice('Background Push (FCM) registered for this device.');
+    if (currentTab === 'settings') openSettingsTab('notifications');
+  } catch (err) {
+    alert(`Could not enable background push: ${err?.message || err}`);
+  }
+}
+
+async function disableFcmBackgroundPush() {
+  const token = localStorage.getItem(FCM_TOKEN_KEY_STORE);
+  localStorage.removeItem(FCM_TOKEN_KEY_STORE);
+  if (token && currentUser && db) {
+    db.collection('users').doc(currentUser.uid).collection('push_devices').doc(getFcmDeviceId()).delete().catch(() => {});
+  }
+  showCloudSyncNotice('Background Push disconnected on this device.');
+  if (currentTab === 'settings') openSettingsTab('notifications');
 }
 
 function deliverAppNotification(title, body) {
@@ -3850,14 +4338,9 @@ function checkAndTriggerNotifications() {
   const now = new Date();
   const nowMinutes = now.getHours() * 60 + now.getMinutes();
 
-  if (todayName !== 'Sunday' && !isTodayHoliday() && !isAttendanceMarkingStopped(todayStr)) {
+  if (!(todayName === 'Sunday' && !dayOrderSwaps[todayStr]) && !isTodayHoliday() && !isAttendanceMarkingStopped(todayStr)) {
     const dailyMarks = readDailyMarks();
-    const todaysSlots = [];
-    courses.forEach(course => {
-      (course.schedule?.[todayName] || []).forEach(slot => {
-        todaysSlots.push({ course, slot });
-      });
-    });
+    const todaysSlots = getClassesForDate(todayStr, todayName).map(slot => ({ course: { id: slot.id, name: slot.name }, slot }));
 
     if (notificationPrefs.preClass) {
       todaysSlots.forEach(({ course, slot }) => {
@@ -3938,3 +4421,218 @@ setInterval(() => {
 }, 1000); 
 
 showFirstRunManual();
+
+// ==========================================
+// 13. EXTRA CLASSES, DAY-ORDER SWAPS & CUSTOM LABELS
+// ==========================================
+function openExtraClassModal(dateStr = '') {
+  if (!requireSignedIn()) return;
+  if (!courses.length) return alert('Create a timetable or add a course first.');
+  const targetDate = dateStr || getActiveAttendanceDate() || getTodayDateString();
+  const options = courses.map(c => `<option value="${Number(c.id)}">${escapeEventText(c.name)}</option>`).join('');
+  const modalOverlay = document.getElementById('modalOverlay');
+  const modalContent = document.getElementById('modalContent');
+  modalContent.className = 'modal-content';
+  modalContent.innerHTML = `
+    <button class="close-btn" onclick="forceCloseModal()" aria-label="Close">×</button>
+    <h2>＋ One-Off Extra Class</h2>
+    <p style="color:var(--text-sub); font-size:0.86rem; margin:6px 0 14px;">Scheduled only on <strong>${escapeEventText(targetDate)}</strong> (won’t change your weekly timetable).</p>
+    <div style="text-align:left;">
+      <label style="font-size:0.82rem; font-weight:700; color:var(--text-sub);">Course</label>
+      <select id="extraClassCourse" class="modal-input">${options}</select>
+      <div style="display:grid; grid-template-columns:1fr 1fr; gap:10px;">
+        <div>
+          <label style="font-size:0.82rem; font-weight:700; color:var(--text-sub);">Start</label>
+          <input type="time" id="extraClassStart" class="modal-input" value="14:00" required>
+        </div>
+        <div>
+          <label style="font-size:0.82rem; font-weight:700; color:var(--text-sub);">End</label>
+          <input type="time" id="extraClassEnd" class="modal-input" value="15:00" required>
+        </div>
+      </div>
+      <div class="timeline-edit-meta" style="margin-bottom:14px;">
+        <input type="text" id="extraClassRoom" class="modal-input" style="margin-bottom:0;" placeholder="Room (Optional)">
+        <input type="text" id="extraClassProf" class="modal-input" style="margin-bottom:0;" placeholder="Professor (Optional)">
+      </div>
+      <button type="button" class="btn-present" style="width:100%; padding:12px;" data-date="${escapeEventAttribute(targetDate)}" onclick="saveExtraClass(this.dataset.date)">Add Extra Class</button>
+    </div>`;
+  modalOverlay.classList.add('active');
+  document.body.classList.add('scroll-locked');
+}
+
+function saveExtraClass(dateStr) {
+  const courseId = Number(document.getElementById('extraClassCourse')?.value);
+  const start = document.getElementById('extraClassStart')?.value;
+  const end = document.getElementById('extraClassEnd')?.value;
+  const room = document.getElementById('extraClassRoom')?.value.trim() || '';
+  const professor = document.getElementById('extraClassProf')?.value.trim() || '';
+  const course = courses.find(c => Number(c.id) === courseId);
+  if (!course || !start || !end) return alert('Select a course and valid start/end times.');
+  if (start >= end) return alert('End time must be after start time.');
+  if (!Array.isArray(extraClasses[dateStr])) extraClasses[dateStr] = [];
+  extraClasses[dateStr].push({
+    id: `ex_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+    courseId: course.id,
+    start,
+    end,
+    room,
+    professor
+  });
+  localStorage.setItem(EXTRA_CLASSES_KEY, JSON.stringify(extraClasses));
+  addHistory(`Added extra class: ${course.name} on ${dateStr}`);
+  saveToDatabase();
+  renderUI();
+  forceCloseModal();
+}
+
+async function removeExtraClass(dateStr, extraId) {
+  if (!dateStr || !Array.isArray(extraClasses[dateStr])) return;
+  if (!(await confirmDataChange(`Remove this extra class from ${dateStr}`, true))) return;
+  const removed = extraClasses[dateStr].find(ex => ex.id === extraId);
+  extraClasses[dateStr] = extraClasses[dateStr].filter(ex => ex.id !== extraId);
+  if (!extraClasses[dateStr].length) delete extraClasses[dateStr];
+  if (removed) {
+    const dailyMarks = readDailyMarks();
+    delete dailyMarks[`${dateStr}_${removed.courseId}_${removed.start}`];
+    localStorage.setItem('daily_marks_v41', JSON.stringify(dailyMarks));
+  }
+  localStorage.setItem(EXTRA_CLASSES_KEY, JSON.stringify(extraClasses));
+  saveToDatabase();
+  renderUI();
+}
+
+function openDayOrderSwapModal(dateStr = '') {
+  if (!requireSignedIn()) return;
+  const targetDate = dateStr || getActiveAttendanceDate() || getTodayDateString();
+  const weekdays = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+  const currentSwap = dayOrderSwaps[targetDate] || '';
+  const modalOverlay = document.getElementById('modalOverlay');
+  const modalContent = document.getElementById('modalContent');
+  modalContent.className = 'modal-content';
+  modalContent.innerHTML = `
+    <button class="close-btn" onclick="forceCloseModal()" aria-label="Close">×</button>
+    <h2>⇄ Day-Order Swap</h2>
+    <p style="color:var(--text-sub); font-size:0.86rem; margin:6px 0 14px;">Follow another weekday’s timetable specifically on <strong>${escapeEventText(targetDate)}</strong>.</p>
+    <div style="text-align:left;">
+      <label style="font-size:0.82rem; font-weight:700; color:var(--text-sub);">Use schedule from</label>
+      <select id="daySwapSelect" class="modal-input">
+        <option value="" ${!currentSwap ? 'selected' : ''}>Normal (${escapeEventText(getDateDayName(targetDate))})</option>
+        ${weekdays.map(d => `<option value="${d}" ${currentSwap === d ? 'selected' : ''}>${d}’s Timetable</option>`).join('')}
+      </select>
+      <button type="button" class="btn-present" style="width:100%; padding:12px;" data-date="${escapeEventAttribute(targetDate)}" onclick="saveDayOrderSwap(this.dataset.date)">Apply Day Swap</button>
+    </div>`;
+  modalOverlay.classList.add('active');
+  document.body.classList.add('scroll-locked');
+}
+
+function saveDayOrderSwap(dateStr) {
+  const chosen = document.getElementById('daySwapSelect')?.value || '';
+  if (chosen) {
+    dayOrderSwaps[dateStr] = chosen;
+    addHistory(`Day swap on ${dateStr} -> ${chosen}`);
+  } else {
+    delete dayOrderSwaps[dateStr];
+    addHistory(`Cleared day swap on ${dateStr}`);
+  }
+  localStorage.setItem(DAY_SWAPS_KEY, JSON.stringify(dayOrderSwaps));
+  saveToDatabase();
+  renderUI();
+  forceCloseModal();
+}
+
+function clearDayOrderSwap(dateStr) {
+  if (!dateStr || !dayOrderSwaps[dateStr]) return;
+  delete dayOrderSwaps[dateStr];
+  localStorage.setItem(DAY_SWAPS_KEY, JSON.stringify(dayOrderSwaps));
+  saveToDatabase();
+  renderUI();
+}
+
+function openProfileLabelModal() {
+  if (!requireSignedIn()) return;
+  const meta = getProfileMeta();
+  const semLabel = getSemesterDisplayLabel(currentSemester);
+  const modalOverlay = document.getElementById('modalOverlay');
+  const modalContent = document.getElementById('modalContent');
+  modalContent.className = 'modal-content';
+  modalContent.innerHTML = `
+    <button class="close-btn" onclick="forceCloseModal()" aria-label="Close">×</button>
+    <h2>Edit ID Card &amp; Semester</h2>
+    <p style="color:var(--text-sub); font-size:0.85rem; margin:6px 0 14px;">Customize how your name, branch, and active semester appear.</p>
+    <div style="text-align:left;">
+      <label style="font-size:0.82rem; font-weight:700; color:var(--text-sub);">Nickname / Display Name</label>
+      <input type="text" id="editProfileNickname" class="modal-input" maxlength="50" value="${escapeEventAttribute(meta.nickname)}" placeholder="${escapeEventAttribute(currentUser?.displayName || 'Student')}">
+      <label style="font-size:0.82rem; font-weight:700; color:var(--text-sub);">Branch / Section (Optional)</label>
+      <input type="text" id="editProfileBranch" class="modal-input" maxlength="60" value="${escapeEventAttribute(meta.branch)}" placeholder="e.g. CSE · Section I">
+      <label style="font-size:0.82rem; font-weight:700; color:var(--text-sub);">Label for ${escapeEventText(currentSemester)}</label>
+      <input type="text" id="editSemCustomLabel" class="modal-input" maxlength="40" value="${escapeEventAttribute(semLabel === currentSemester ? '' : semLabel)}" placeholder="e.g. Fall 2026 · Sem 1">
+      <button type="button" class="btn-present" style="width:100%; padding:12px;" onclick="saveProfileLabels()">Save Labels</button>
+    </div>`;
+  modalOverlay.classList.add('active');
+  document.body.classList.add('scroll-locked');
+}
+
+function saveProfileLabels() {
+  const nickname = document.getElementById('editProfileNickname')?.value.trim() || '';
+  const branch = document.getElementById('editProfileBranch')?.value.trim() || '';
+  const semLabel = document.getElementById('editSemCustomLabel')?.value.trim() || '';
+
+  const meta = { nickname, branch };
+  localStorage.setItem(getProfileMetaStorageKey(), JSON.stringify(meta));
+  syncProfileMetaToCloud(meta);
+
+  const { archive } = normalizeSemesterArchive(readJsonObject(SEMESTERS_KEY));
+  if (!archive[currentSemester]) {
+    archive[currentSemester] = {
+      courses,
+      dailyMarks: readDailyMarks(),
+      markedDates,
+      academicCalendar,
+      targetPercentage,
+      attendanceStoppedDate,
+      classNotes,
+      dayOrderSwaps,
+      extraClasses,
+      manualHolidays: getManualHolidayOverrides()
+    };
+  }
+  archive[currentSemester].label = semLabel;
+  localStorage.setItem(SEMESTERS_KEY, JSON.stringify(archive));
+  saveToDatabase();
+  renderUI();
+  forceCloseModal();
+}
+
+function openRenameSemesterModal() {
+  if (!requireSignedIn()) return;
+  const currentLabel = getSemesterDisplayLabel(currentSemester);
+  const modalOverlay = document.getElementById('modalOverlay');
+  const modalContent = document.getElementById('modalContent');
+  modalContent.className = 'modal-content';
+  modalContent.innerHTML = `
+    <button class="close-btn" onclick="forceCloseModal()" aria-label="Close">×</button>
+    <h2>Rename ${escapeEventText(currentSemester)}</h2>
+    <p style="color:var(--text-sub); font-size:0.85rem; margin:6px 0 14px;">Set a custom label for this semester (leave blank to reset).</p>
+    <div style="text-align:left;">
+      <input type="text" id="renameSemesterInput" class="modal-input" maxlength="40" value="${escapeEventAttribute(currentLabel === currentSemester ? '' : currentLabel)}" placeholder="e.g. Fall 2026 · Sem 1">
+      <button type="button" class="btn-present" style="width:100%; padding:12px;" onclick="saveSemesterCustomLabel()">Save Semester Name</button>
+    </div>`;
+  modalOverlay.classList.add('active');
+  document.body.classList.add('scroll-locked');
+}
+
+function saveSemesterCustomLabel() {
+  const newLabel = document.getElementById('renameSemesterInput')?.value.trim() || '';
+  const { archive } = normalizeSemesterArchive(readJsonObject(SEMESTERS_KEY));
+  if (!archive[currentSemester]) {
+    snapshotSemester();
+  }
+  const latest = normalizeSemesterArchive(readJsonObject(SEMESTERS_KEY)).archive;
+  if (latest[currentSemester]) {
+    latest[currentSemester].label = newLabel;
+    localStorage.setItem(SEMESTERS_KEY, JSON.stringify(latest));
+  }
+  saveToDatabase();
+  renderUI();
+  forceCloseModal();
+}

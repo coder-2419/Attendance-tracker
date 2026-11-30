@@ -2652,3 +2652,262 @@ body.dark-mode .bottom-nav .nav-btn.active {
 }
 .mochy-back-btn:hover { transform: translateX(-2px); border-color: var(--text-sub); }
 .mochy-back-btn:active { transform: scale(0.96); }
+
+/* ========================================================
+   EXTRA CLASSES, DAY-ORDER SWAPS, FILTERS, LABELS & PWA UPDATE
+   ======================================================== */
+.timetable-special-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 10px;
+}
+.timetable-special-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 12px;
+  min-height: 36px;
+  border-radius: 999px;
+  border: 1px solid var(--border-color);
+  background: var(--card-bg);
+  color: var(--text-main);
+  font-family: inherit;
+  font-size: 0.8rem;
+  font-weight: 800;
+  cursor: pointer;
+  transition: transform 0.18s cubic-bezier(0.22, 1, 0.36, 1), border-color 0.18s ease, box-shadow 0.18s ease;
+}
+.timetable-special-btn:hover {
+  transform: translateY(-1px);
+  border-color: var(--text-sub);
+  box-shadow: 0 4px 10px var(--header-shadow);
+}
+.timetable-special-btn:active { transform: scale(0.96); }
+.day-swap-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 9px 12px;
+  margin-bottom: 10px;
+  border-radius: 10px;
+  background: var(--card-bg);
+  border: 1px dashed var(--text-sub);
+  font-size: 0.84rem;
+  font-weight: 700;
+  color: var(--text-main);
+}
+.day-swap-banner button,
+.btn-remove-extra {
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--border-color);
+  background: var(--bg-color);
+  color: var(--text-main);
+  font-family: inherit;
+  font-size: 0.76rem;
+  font-weight: 800;
+  cursor: pointer;
+}
+.btn-remove-extra {
+  color: var(--status-critical-text);
+  margin-left: 6px;
+}
+.timeline-extra-badge {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 0.68rem;
+  font-weight: 800;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  background: var(--bg-color);
+  border: 1px solid var(--border-color);
+  color: var(--text-sub);
+  vertical-align: middle;
+}
+
+.course-filter-bar {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-bottom: 10px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  border: 1px solid var(--border-color);
+  background: var(--card-bg);
+}
+.course-filter-top {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.course-search-input {
+  flex: 1 1 170px;
+  min-width: 0;
+  padding: 8px 12px;
+  border-radius: 9px;
+  border: 1px solid var(--border-color);
+  background: var(--bg-color);
+  color: var(--text-main);
+  font-family: inherit;
+  font-size: 0.86rem;
+}
+.course-sort-select {
+  padding: 8px 10px;
+  border-radius: 9px;
+  border: 1px solid var(--border-color);
+  background: var(--bg-color);
+  color: var(--text-main);
+  font-family: inherit;
+  font-size: 0.82rem;
+  font-weight: 700;
+  cursor: pointer;
+}
+.course-filter-chips {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.course-filter-chip {
+  padding: 5px 11px;
+  border-radius: 999px;
+  border: 1px solid var(--border-color);
+  background: var(--bg-color);
+  color: var(--text-sub);
+  font-family: inherit;
+  font-size: 0.78rem;
+  font-weight: 800;
+  cursor: pointer;
+  transition: transform 0.16s ease, background-color 0.16s ease, color 0.16s ease;
+}
+.course-filter-chip.active {
+  background: var(--text-main);
+  color: var(--card-bg);
+  border-color: var(--text-main);
+}
+.course-filter-chip:active { transform: scale(0.95); }
+.course-cards-container {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.home-semester-controls {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.sem-rename-btn {
+  padding: 7px 10px;
+  border-radius: 9px;
+  border: 1px solid var(--border-color);
+  background: var(--bg-color);
+  color: var(--text-main);
+  font-family: inherit;
+  font-size: 0.8rem;
+  font-weight: 800;
+  cursor: pointer;
+  transition: transform 0.16s ease, border-color 0.16s ease;
+}
+.sem-rename-btn:hover { transform: translateY(-1px); border-color: var(--text-sub); }
+.sem-rename-btn:active { transform: scale(0.95); }
+.mochy-id-action-pill {
+  padding: 3px 9px;
+  border-radius: 999px;
+  border: 1px solid var(--border-color);
+  background: var(--card-bg);
+  color: var(--text-main);
+  font-family: inherit;
+  font-size: 0.7rem;
+  font-weight: 800;
+  cursor: pointer;
+  text-transform: none;
+  letter-spacing: 0;
+  transition: transform 0.16s ease, border-color 0.16s ease;
+}
+.mochy-id-action-pill:hover { border-color: var(--text-sub); transform: translateY(-1px); }
+
+.pwa-update-banner {
+  position: fixed;
+  left: 50%;
+  bottom: calc(84px + env(safe-area-inset-bottom));
+  transform: translate(-50%, 16px);
+  width: min(calc(100% - 24px), 440px);
+  z-index: 9500;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 14px;
+  border-radius: 14px;
+  border: 1px solid var(--border-color);
+  background: var(--card-bg);
+  color: var(--text-main);
+  box-shadow: 0 14px 32px rgba(0, 0, 0, 0.25);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.22s ease, transform 0.22s cubic-bezier(0.22, 1, 0.36, 1);
+}
+.pwa-update-banner.visible {
+  opacity: 1;
+  pointer-events: auto;
+  transform: translate(-50%, 0);
+}
+.pwa-update-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+.pwa-update-btn {
+  padding: 6px 12px;
+  border-radius: 999px;
+  border: 0;
+  background: var(--text-main);
+  color: var(--card-bg);
+  font-family: inherit;
+  font-size: 0.78rem;
+  font-weight: 800;
+  cursor: pointer;
+}
+.pwa-dismiss-btn {
+  background: none;
+  border: 0;
+  color: var(--text-sub);
+  font-size: 1.1rem;
+  font-weight: 800;
+  cursor: pointer;
+  padding: 2px 6px;
+}
+
+.fcm-setup-box {
+  margin-top: 14px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border-color);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.fcm-vapid-row {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.fcm-vapid-row input {
+  flex: 1 1 200px;
+  min-width: 0;
+  padding: 8px 10px;
+  border-radius: 9px;
+  border: 1px solid var(--border-color);
+  background: var(--bg-color);
+  color: var(--text-main);
+  font-size: 0.82rem;
+}

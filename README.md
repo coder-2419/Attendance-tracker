@@ -10,9 +10,6 @@
 <p align="center">
   <img src="https://img.shields.io/badge/PWA-Offline%20Ready-10b981?style=flat-square" alt="Offline Ready PWA" />
   <img src="https://img.shields.io/badge/Sync-Firebase%20Firestore-3b82f6?style=flat-square" alt="Firebase Sync" />
-  <img src="https://img.shields.io/badge/Theme-Light%20%26%20Grayscale%20Dark-18181b?style=flat-square" alt="Light and Dark Theme" />
-  <img src="https://img.shields.io/badge/Semesters-1%20to%208%20Isolated-6366f1?style=flat-square" alt="Multi Semester" />
-</p>
 
 ---
 
@@ -45,8 +42,7 @@ Attendance Tracker turns scattered timetable screenshots and mental math into a 
 ### 🎓 Multi-Semester Isolation & Profile Hub
 - **Homepage Semester Switcher (`Semester 1`–`Semester 8`):** Switch semesters directly from the homepage—each with its own isolated courses, timetable, calendar, target, notes, holidays, and marking status.
 - **Share Timetable (`TT-XXXX`):** Generate a short code to share your weekly schedule with classmates to merge or replace.
-- **Custom Profile & Grayscale Dark Mode:** Dedicated responsive Settings page with custom profile photo upload + Instagram-style pan/zoom positioning, plus Light and true grayscale Dark themes.
-
+- **Custom Profile:** Dedicated responsive Settings page with custom profile photo upload.
 ---
 
 ## Get Started
@@ -60,7 +56,7 @@ Attendance Tracker turns scattered timetable screenshots and mental math into a 
 
 ## Built With
 
-- **Frontend:** Vanilla HTML5, CSS3 (Light & Grayscale Dark themes, responsive mobile/desktop), JavaScript
+- **Frontend:** Vanilla HTML5, CSS3, JavaScript
 - **Offline & PWA:** Web App Manifest (`manifest.json`) + Service Worker (`sw.js`)
 - **Backend & Sync:** Firebase Authentication & Cloud Firestore
 

@@ -5301,17 +5301,44 @@ async function loadAdminFeedbacks() {
       const msg = escapeEventText(String(data.message || ''));
       const author = escapeEventText(String(data.userName || 'Student'));
       const timeText = escapeEventText(formatFeedbackTime(data.createdAt));
+      const safeId = escapeEventAttribute(doc.id);
       return `
-        <article class="feedback-card">
+        <article class="feedback-card" data-feedback-id="${safeId}">
           <p class="feedback-card-text">${msg}</p>
           <div class="feedback-card-footer">
-            <span class="feedback-card-author">${author}</span>
-            <span class="feedback-card-time">${timeText}</span>
+            <div class="feedback-card-meta">
+              <span class="feedback-card-author">${author}</span>
+              <span class="feedback-card-time">${timeText}</span>
+            </div>
+            <button type="button" class="feedback-read-btn" onclick="markFeedbackAsRead('${safeId}', this)">Mark as read</button>
           </div>
         </article>`;
     }).join('');
   } catch (err) {
     host.innerHTML = `<p class="settings-tool-note" style="color:var(--status-critical-text);">Could not load feedbacks: ${escapeEventText(err.message)}</p>`;
+  }
+}
+
+async function markFeedbackAsRead(docId, btn) {
+  if (userRole !== 'admin' || !db || !docId) return;
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = 'Removing…';
+  }
+  try {
+    await db.collection('feedbacks').doc(docId).delete();
+    const card = btn?.closest('.feedback-card');
+    if (card) card.remove();
+    const host = document.getElementById('adminFeedbacksList');
+    if (host && !host.querySelector('.feedback-card')) {
+      host.innerHTML = '<p class="settings-tool-note">No feedbacks received yet.</p>';
+    }
+  } catch (err) {
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = 'Mark as read';
+    }
+    alert(`Could not delete feedback: ${err.message}`);
   }
 }
 

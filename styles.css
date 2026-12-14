@@ -3151,3 +3151,28 @@ body.dark-mode .bottom-nav .nav-btn.active {
 .feedback-card-time {
   color: var(--text-muted);
 }
+.feedback-card-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.feedback-read-btn {
+  padding: 5px 11px;
+  border-radius: 999px;
+  border: 1px solid var(--border-color);
+  background: var(--bg-color);
+  color: var(--text-main);
+  font-size: 0.74rem;
+  font-weight: 700;
+  cursor: pointer;
+  transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+}
+.feedback-read-btn:hover:not(:disabled) {
+  border-color: var(--present-btn);
+  color: var(--present-btn);
+}
+.feedback-read-btn:disabled {
+  opacity: 0.6;
+  cursor: wait;
+}

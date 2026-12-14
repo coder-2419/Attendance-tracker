@@ -904,6 +904,7 @@ if (auth) {
     
     renderUI();
     showFirstRunManual();
+    scheduleWeeklyFeedbackPopup();
   });
 } else {
   setAppLocked(true);
@@ -2771,7 +2772,9 @@ function renderSettingsHub() {
     { tab: 'events', label: 'Events', desc: 'Exams, assignments, fests & holidays' },
     { tab: 'sharing', label: 'Share Timetable', desc: 'Create or import TT-XXXX code' },
     { tab: 'aiImport', label: 'Scan Timetable (AI)', desc: 'Upload a photo, PDF, or text to extract classes' },
-    { tab: 'notifications', label: 'Notifications', desc: 'Pre-class, unmarked & low-attendance alerts' }
+    { tab: 'notifications', label: 'Notifications', desc: 'Pre-class, unmarked & low-attendance alerts' },
+    { tab: 'feedback', label: 'Feedback', desc: 'Share thoughts or report an issue' },
+    ...(userRole === 'admin' ? [{ tab: 'adminFeedbacks', label: 'Feedbacks', desc: 'Read user reviews & feedback' }] : [])
   ];
 
   const rowsHtml = settingsItems.map(item => `
@@ -2899,6 +2902,47 @@ function openSettingsTab(tab) {
     if (aiTimetableState.result) renderAiTimetablePreview();
     return;
   }
+  if (tab === 'feedback') {
+    panel.innerHTML = `
+      <section class="settings-tool-section">
+        <h3>Feedback</h3>
+        <p>Tell us what you love, what feels clunky, or what feature you want next.</p>
+        <div class="settings-tool-block">
+          <label for="userFeedbackInput">Your feedback</label>
+          <textarea id="userFeedbackInput" class="modal-input feedback-textarea" maxlength="1500" placeholder="Write your review or suggestion here..." oninput="updateFeedbackCharCount()"></textarea>
+          <div class="feedback-meta-row">
+            <span>Sent as <strong>${escapeEventText(getFeedbackSenderName())}</strong></span>
+            <span id="feedbackCharCount">0 / 1500</span>
+          </div>
+          <div class="settings-tool-controls">
+            <button type="button" class="btn-present" id="submitFeedbackBtn" onclick="submitUserFeedback()">Submit Feedback</button>
+          </div>
+          <div id="feedbackStatus" class="ai-tt-status" style="display:none;" role="status" aria-live="polite"></div>
+        </div>
+      </section>`;
+    return;
+  }
+  if (tab === 'adminFeedbacks') {
+    if (userRole !== 'admin') {
+      panel.innerHTML = '<h3>Access Denied</h3><p>Only administrators can view submitted feedbacks.</p>';
+      return;
+    }
+    panel.innerHTML = `
+      <section class="settings-tool-section">
+        <div style="display:flex; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap;">
+          <div>
+            <h3>Feedbacks</h3>
+            <p>Reviews submitted by users.</p>
+          </div>
+          <button type="button" class="weekly-planner-btn" onclick="loadAdminFeedbacks()">Refresh</button>
+        </div>
+        <div id="adminFeedbacksList" class="feedback-list">
+          <p class="settings-tool-note">Loading feedbacks…</p>
+        </div>
+      </section>`;
+    loadAdminFeedbacks();
+    return;
+  }
   if (tab === 'sharing') {
     const semLabel = getSemesterDisplayLabel(currentSemester);
     panel.innerHTML = `
@@ -3020,7 +3064,9 @@ const SETTINGS_TAB_ICONS = {
   events: '<path d="M5 4h14v17H5zM8 2v4M16 2v4M5 9h14M8 13h2M14 13h2M8 17h2"/>',
   sharing: '<circle cx="18" cy="5" r="2.5"/><circle cx="6" cy="12" r="2.5"/><circle cx="18" cy="19" r="2.5"/><path d="m8.3 10.8 7.4-4.6M8.3 13.2l7.4 4.6"/>',
   aiImport: '<path d="M4 7V5a1 1 0 0 1 1-1h2M17 4h2a1 1 0 0 1 1 1v2M20 17v2a1 1 0 0 1-1 1h-2M7 20H5a1 1 0 0 1-1-1v-2"/><path d="M8 12h8M12 8v8"/>',
-  notifications: '<path d="M18 8a6 6 0 1 0-12 0c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.7 21a2 2 0 0 1-3.4 0"/>'
+  notifications: '<path d="M18 8a6 6 0 1 0-12 0c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.7 21a2 2 0 0 1-3.4 0"/>',
+  feedback: '<path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>',
+  adminFeedbacks: '<path d="M4 6h16v10H7l-3 3V6z"/><path d="M8 10h8M8 13h5"/>'
 };
 
 function switchAuthMode(mode) {
@@ -5131,4 +5177,178 @@ async function applyAiTimetable(mode) {
   snapshotSemester();
   renderUI();
   setAiTimetableStatus(`Timetable ${mode === 'merge' ? 'merged' : 'replaced'} (${chosen.length} course${chosen.length === 1 ? '' : 's'}).`, 'ok');
+}
+
+// ==========================================
+// 15. USER FEEDBACK & ADMIN REVIEWS
+// ==========================================
+const FEEDBACK_PROMPT_WEEK_MS = 7 * 24 * 60 * 60 * 1000;
+const FEEDBACK_PROMPT_MAX_COUNT = 3;
+let feedbackPromptTimer = null;
+
+function getFeedbackPromptStorageKey(uid = currentUser?.uid) {
+  return `feedback_prompt_v1_${uid || 'anon'}`;
+}
+
+function readFeedbackPromptState(uid = currentUser?.uid) {
+  try {
+    const raw = JSON.parse(localStorage.getItem(getFeedbackPromptStorageKey(uid)) || '{}');
+    return {
+      count: Number.isFinite(Number(raw.count)) ? Number(raw.count) : 0,
+      lastShownAt: Number.isFinite(Number(raw.lastShownAt)) ? Number(raw.lastShownAt) : 0,
+      submitted: Boolean(raw.submitted)
+    };
+  } catch (e) {
+    return { count: 0, lastShownAt: 0, submitted: false };
+  }
+}
+
+function saveFeedbackPromptState(state, uid = currentUser?.uid) {
+  localStorage.setItem(getFeedbackPromptStorageKey(uid), JSON.stringify(state));
+}
+
+function getFeedbackSenderName() {
+  const meta = getProfileMeta();
+  const raw = (meta?.nickname || currentUser?.displayName || currentUser?.email?.split('@')[0] || 'Student').trim();
+  return raw.slice(0, 80) || 'Student';
+}
+
+function updateFeedbackCharCount() {
+  const input = document.getElementById('userFeedbackInput');
+  const counter = document.getElementById('feedbackCharCount');
+  if (counter && input) {
+    counter.textContent = `${input.value.length} / 1500`;
+  }
+}
+
+function setFeedbackStatus(msg, kind = '') {
+  const el = document.getElementById('feedbackStatus');
+  if (!el) return;
+  el.style.display = msg ? 'block' : 'none';
+  el.className = `ai-tt-status${kind ? ` ${kind}` : ''}`;
+  el.textContent = msg || '';
+}
+
+async function submitUserFeedback() {
+  if (!currentUser || !db) {
+    return setFeedbackStatus('Please sign in and check your internet connection before submitting feedback.', 'error');
+  }
+  const input = document.getElementById('userFeedbackInput');
+  const message = (input?.value || '').trim();
+  if (message.length < 5) {
+    return setFeedbackStatus('Please write at least 5 characters.', 'error');
+  }
+  if (message.length > 1500) {
+    return setFeedbackStatus('Feedback must be 1500 characters or fewer.', 'error');
+  }
+
+  const btn = document.getElementById('submitFeedbackBtn');
+  if (btn) btn.disabled = true;
+  setFeedbackStatus('Sending feedback…');
+
+  try {
+    await db.collection('feedbacks').add({
+      userId: currentUser.uid,
+      userName: getFeedbackSenderName(),
+      message,
+      createdAt: firebase.firestore.FieldValue.serverTimestamp()
+    });
+    const state = readFeedbackPromptState();
+    saveFeedbackPromptState({ ...state, submitted: true, lastShownAt: Date.now() });
+    if (input) input.value = '';
+    updateFeedbackCharCount();
+    setFeedbackStatus('Thank you! Your feedback has been received.', 'ok');
+  } catch (err) {
+    setFeedbackStatus(`Could not send feedback: ${err.message}`, 'error');
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+function formatFeedbackTime(ts) {
+  if (!ts) return 'Just now';
+  try {
+    const date = typeof ts.toDate === 'function' ? ts.toDate() : new Date(ts);
+    if (isNaN(date.getTime())) return 'Just now';
+    return date.toLocaleString(undefined, {
+      day: 'numeric',
+      month: 'short',
+      year: 'numeric',
+      hour: 'numeric',
+      minute: '2-digit'
+    });
+  } catch (e) {
+    return 'Just now';
+  }
+}
+
+async function loadAdminFeedbacks() {
+  const host = document.getElementById('adminFeedbacksList');
+  if (!host || userRole !== 'admin') return;
+  if (!db) {
+    host.innerHTML = '<p class="settings-tool-note">Cloud connection is unavailable.</p>';
+    return;
+  }
+  host.innerHTML = '<p class="settings-tool-note">Loading feedbacks…</p>';
+  try {
+    const snap = await db.collection('feedbacks').orderBy('createdAt', 'desc').limit(100).get();
+    if (snap.empty) {
+      host.innerHTML = '<p class="settings-tool-note">No feedbacks received yet.</p>';
+      return;
+    }
+    host.innerHTML = snap.docs.map(doc => {
+      const data = doc.data() || {};
+      const msg = escapeEventText(String(data.message || ''));
+      const author = escapeEventText(String(data.userName || 'Student'));
+      const timeText = escapeEventText(formatFeedbackTime(data.createdAt));
+      return `
+        <article class="feedback-card">
+          <p class="feedback-card-text">${msg}</p>
+          <div class="feedback-card-footer">
+            <span class="feedback-card-author">${author}</span>
+            <span class="feedback-card-time">${timeText}</span>
+          </div>
+        </article>`;
+    }).join('');
+  } catch (err) {
+    host.innerHTML = `<p class="settings-tool-note" style="color:var(--status-critical-text);">Could not load feedbacks: ${escapeEventText(err.message)}</p>`;
+  }
+}
+
+function shouldShowWeeklyFeedbackPopup(nowMs = Date.now()) {
+  if (!currentUser || userRole === 'admin') return false;
+  const state = readFeedbackPromptState();
+  if (state.submitted) return false;
+  if (state.count >= FEEDBACK_PROMPT_MAX_COUNT) return false;
+  if (state.lastShownAt > 0 && (nowMs - state.lastShownAt) < FEEDBACK_PROMPT_WEEK_MS) return false;
+  return true;
+}
+
+function scheduleWeeklyFeedbackPopup() {
+  if (feedbackPromptTimer) clearTimeout(feedbackPromptTimer);
+  feedbackPromptTimer = setTimeout(() => {
+    if (!shouldShowWeeklyFeedbackPopup()) return;
+    if (document.getElementById('modalOverlay')?.classList.contains('active')) return;
+    if (document.getElementById('aiLoadingOverlay')) return;
+    if (document.getElementById('appPromptOverlay')?.classList.contains('active')) return;
+
+    const state = readFeedbackPromptState();
+    saveFeedbackPromptState({
+      ...state,
+      count: state.count + 1,
+      lastShownAt: Date.now()
+    });
+
+    showVirtualPopup({
+      icon: '💬',
+      title: 'How is Attendance Tracker?',
+      message: 'Got a quick second? Share what you like or what we should improve — your feedback helps make the app better.',
+      confirmText: 'Write Feedback',
+      cancelText: 'Later',
+      onConfirm: () => {
+        switchTab('settings');
+        openSettingsTab('feedback');
+      }
+    });
+  }, 4000);
 }

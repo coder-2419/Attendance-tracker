@@ -70,5 +70,11 @@ node_modules/
 .env.*
 !.env.example
 
+# Cloudflare Wrangler local state & secrets
+.wrangler/
+.dev.vars
+.dev.vars.*
+!.dev.vars.example
+
 # dataconnect generated files
 .dataconnect

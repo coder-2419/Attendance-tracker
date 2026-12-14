@@ -556,16 +556,42 @@ function getTodayDateString() {
 
 const masterScheduleMap = {};
 
-function getActiveDefaultSchedule() {
-  const custom = localStorage.getItem(CUSTOM_DEFAULT_SCHEDULE_KEY);
-  if (custom) {
-    try { return JSON.parse(custom); } catch(e){}
+function readDefaultTimetablesBySemester() {
+  const raw = localStorage.getItem(CUSTOM_DEFAULT_SCHEDULE_KEY);
+  if (!raw) return {};
+  try {
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+    if (parsed._bySemester && typeof parsed._bySemester === 'object' && !Array.isArray(parsed._bySemester)) {
+      return parsed._bySemester;
+    }
+    // Backward compatibility: migrate legacy flat default timetable into currentSemester
+    if (Object.keys(parsed).length > 0) {
+      return { [currentSemester]: parsed };
+    }
+    return {};
+  } catch (e) {
+    return {};
+  }
+}
+
+function getActiveDefaultSchedule(sem = currentSemester) {
+  const bySem = readDefaultTimetablesBySemester();
+  const semSchedule = bySem[sem];
+  if (semSchedule && typeof semSchedule === 'object' && !Array.isArray(semSchedule)) {
+    return semSchedule;
   }
   return masterScheduleMap;
 }
 
-function buildInitialDatabase() {
-  const savedDefault = getActiveDefaultSchedule();
+function setActiveDefaultSchedule(map, sem = currentSemester) {
+  const bySem = readDefaultTimetablesBySemester();
+  bySem[sem] = JSON.parse(JSON.stringify(map || {}));
+  localStorage.setItem(CUSTOM_DEFAULT_SCHEDULE_KEY, JSON.stringify({ _bySemester: bySem }));
+}
+
+function buildInitialDatabase(sem = currentSemester) {
+  const savedDefault = getActiveDefaultSchedule(sem);
   return Object.entries(savedDefault).map(([code, item]) => ({
     id: Date.now() + Math.random(),
     name: item.name || code,
@@ -721,10 +747,20 @@ function renderSemesterBarHtml() {
 
 async function createTimetableShare() {
   if (!db) return alert('Cloud connection is unavailable.');
-  if (!(await confirmDataChange('Create a share code that publishes your timetable to Cloud Firestore', true))) return;
+  const semLabel = getSemesterDisplayLabel(currentSemester);
+  if (!(await confirmDataChange(`Create a share code for ${semLabel} that publishes this semester's timetable to Cloud Firestore`, true))) return;
   const code = `TT-${Math.floor(1000 + Math.random() * 9000)}`;
   const schedule = courses.map(({name,code:courseCode,schedule})=>({name,code:courseCode || '',schedule:schedule || {}}));
-  try { await db.collection('shared_timetables').doc(code).set({schedule,createdAt:firebase.firestore.FieldValue.serverTimestamp()}); document.getElementById('timetableShareCode').textContent=code; }
+  try {
+    await db.collection('shared_timetables').doc(code).set({
+      schedule,
+      semester: currentSemester,
+      semesterLabel: semLabel,
+      createdAt: firebase.firestore.FieldValue.serverTimestamp()
+    });
+    const out = document.getElementById('timetableShareCode');
+    if (out) out.textContent = `${code} (${semLabel})`;
+  }
   catch(err) { alert(`Could not create share code: ${err.message}`); }
 }
 
@@ -735,15 +771,33 @@ async function importTimetable(mode) {
   try {
     const doc = await db.collection('shared_timetables').doc(code).get();
     if (!doc.exists) return alert('Timetable code not found.');
-    const incoming = doc.data().schedule || [];
-    if (!(await confirmDataChange(`${mode === 'merge' ? 'Merge' : 'Replace'} your timetable using the shared schedule`, true))) return;
+    const data = doc.data() || {};
+    const incoming = data.schedule || [];
+    const sharedSem = typeof data.semester === 'string' && data.semester.trim()
+      ? (data.semester === 'Sem 1' ? 'Semester 1' : data.semester.replace(/^Sem (\d+)$/, 'Semester $1'))
+      : null;
+    const sharedLabel = (typeof data.semesterLabel === 'string' && data.semesterLabel.trim())
+      ? data.semesterLabel.trim()
+      : (sharedSem ? getSemesterDisplayLabel(sharedSem) : getSemesterDisplayLabel(currentSemester));
+
+    if (sharedSem && sharedSem !== currentSemester) {
+      const wantSwitch = await confirmDataChange(`Code ${code} is for ${sharedLabel} (you are currently on ${getSemesterDisplayLabel(currentSemester)}). Switch to ${sharedLabel} first before importing`, true);
+      if (wantSwitch) {
+        await loadSemester(sharedSem);
+      } else {
+        return;
+      }
+    }
+
+    const targetLabel = getSemesterDisplayLabel(currentSemester);
+    if (!(await confirmDataChange(`${mode === 'merge' ? 'Merge' : 'Replace'} ${targetLabel}'s timetable using code ${code}${sharedSem ? ` (${sharedLabel})` : ''}`, true))) return;
     if (mode === 'replace') courses = [];
     incoming.forEach(item => {
       let course = mode === 'merge' && courses.find(c => c.name.toLowerCase() === item.name.toLowerCase());
       if (course) course.schedule = {...(course.schedule || {}), ...(item.schedule || {})};
       else courses.push({id:Date.now()+Math.random(),name:item.name,code:item.code || 'SHARED',present:0,absent:0,schedule:item.schedule || {}});
     });
-    saveToDatabase(); snapshotSemester(); renderUI(); alert(`Timetable ${mode === 'merge' ? 'merged' : 'replaced'}.`);
+    saveToDatabase(); snapshotSemester(); renderUI(); alert(`${targetLabel} timetable ${mode === 'merge' ? 'merged' : 'replaced'}.`);
   } catch(err) { alert(`Could not import timetable: ${err.message}`); }
 }
 
@@ -1283,28 +1337,29 @@ function saveInlineTimetable(setAsDefault) {
         schedule: JSON.parse(JSON.stringify(c.schedule || {}))
       };
     });
-    localStorage.setItem(CUSTOM_DEFAULT_SCHEDULE_KEY, JSON.stringify(currentMap));
+    setActiveDefaultSchedule(currentMap, currentSemester);
   }
   
-  addHistory(`Updated timetable for ${currentSelectedDay}${setAsDefault ? ' (Set as default)' : ''}`);
+  addHistory(`Updated timetable for ${currentSelectedDay}${setAsDefault ? ` (Set as default for ${getSemesterDisplayLabel(currentSemester)})` : ''}`);
   saveToDatabase();
   isEditingTimetable = false;
   renderUI();
 }
 
 function resetToDefaultTimetable() {
+  const semLabel = getSemesterDisplayLabel(currentSemester);
   showVirtualPopup({
     icon: '⚠️',
-    title: 'Reset Default Timetable?',
-    message: `Disclaimer: This will clear your attendance logs and restore the default timetable on this device${currentUser ? ' and sync the changes to your account' : ''}. Continue?`,
+    title: `Reset ${semLabel} Default?`,
+    message: `Disclaimer: This will clear attendance logs for ${semLabel} and restore its saved default timetable on this device${currentUser ? ' and sync the changes to your account' : ''}. Other semesters won't be affected. Continue?`,
     confirmText: 'Reset timetable',
     cancelText: 'Cancel',
     onConfirm: () => {
-      courses = buildInitialDatabase();
+      courses = buildInitialDatabase(currentSemester);
       markedDates = [];
       historyLog = [];
       localStorage.removeItem('daily_marks_v41'); 
-      addHistory("Reset to default timetable.");
+      addHistory(`Reset ${semLabel} to default timetable.`);
       saveToDatabase();
       renderUI();
       document.getElementById('sidebar').classList.remove('open');
@@ -2715,6 +2770,7 @@ function renderSettingsHub() {
     { tab: 'reset', label: 'Reset Timetable', desc: 'Restore default schedule for semester' },
     { tab: 'events', label: 'Events', desc: 'Exams, assignments, fests & holidays' },
     { tab: 'sharing', label: 'Share Timetable', desc: 'Create or import TT-XXXX code' },
+    { tab: 'aiImport', label: 'Scan Timetable (AI)', desc: 'Upload a photo, PDF, or text to extract classes' },
     { tab: 'notifications', label: 'Notifications', desc: 'Pre-class, unmarked & low-attendance alerts' }
   ];
 
@@ -2811,20 +2867,53 @@ function openSettingsTab(tab) {
   if (sub) sub.style.display = 'block';
   if (!panel) return;
   const actionMap = {account:'authModal',help:'userManual',calendar:'setupCalendar',target:'setTarget',edit:'editAttendance',remove:'removeCourse'};
+  if (tab === 'aiImport') {
+    panel.innerHTML = `
+      <section class="settings-tool-section">
+        <h3>Scan Timetable (AI)</h3>
+        <p>Upload a photo, screenshot, or PDF of your timetable — or paste it as text — and review the extracted classes before importing.</p>
+        <div class="settings-tool-block">
+          <h4>1. Upload timetable</h4>
+          <label class="ai-tt-dropzone" for="aiTimetableFile">
+            <strong>Choose Timetable Image or PDF</strong>
+            <small>JPEG, PNG, WebP, or PDF · Images are resized on-device before upload</small>
+            <input id="aiTimetableFile" type="file" accept="image/jpeg,image/png,image/webp,application/pdf" style="display:none;" onchange="handleAiTimetableFileChange(this.files && this.files[0])">
+            <span id="aiTimetableFileName" class="ai-tt-file-name"></span>
+          </label>
+          <label for="aiTimetableHint" style="margin-top:10px; display:block;">Optional hint (batch, section, or notes)</label>
+          <input id="aiTimetableHint" class="modal-input" type="text" maxlength="200" placeholder="e.g. Batch B2, ignore Saturday sports">
+          <label for="aiTimetableText" style="margin-top:8px; display:block;">Or paste timetable text</label>
+          <textarea id="aiTimetableText" class="modal-input ai-tt-textarea" placeholder="Mon 9:00-10:00 CS201 Data Structures (LH-101)&#10;Tue 10:00-11:00 MA201 Linear Algebra"></textarea>
+          <div class="settings-tool-controls" style="margin-top:10px;">
+            <button type="button" class="btn-present" id="aiExtractBtn" onclick="extractTimetableWithAI()">Extract Timetable</button>
+            <button type="button" class="weekly-planner-btn" onclick="checkTimetableAiHealth()">Check Worker</button>
+          </div>
+          <div id="aiTimetableStatus" class="ai-tt-status" style="display:none;" role="status" aria-live="polite"></div>
+        </div>
+        <div id="aiTimetablePreview" class="settings-tool-block" style="display:none;"></div>
+      </section>`;
+    if (aiTimetableState.lastFileName) {
+      const lbl = document.getElementById('aiTimetableFileName');
+      if (lbl) lbl.textContent = aiTimetableState.lastFileName;
+    }
+    if (aiTimetableState.result) renderAiTimetablePreview();
+    return;
+  }
   if (tab === 'sharing') {
+    const semLabel = getSemesterDisplayLabel(currentSemester);
     panel.innerHTML = `
       <section class="settings-tool-section">
         <h3>Timetable Sharing</h3>
-        <p>Share your class schedule with a classmate using a short code.</p>
+        <p>Share <strong>${escapeEventText(semLabel)}</strong>’s class schedule with a classmate using a short code. Shared codes are tagged by semester.</p>
         <div class="settings-tool-block">
-          <h4>Create a share code</h4>
-          <p>Generate a code for the course schedules saved in this semester.</p>
+          <h4>Create a share code (${escapeEventText(semLabel)})</h4>
+          <p>Generate a code for the course schedules saved in ${escapeEventText(semLabel)}.</p>
           <button type="button" class="btn-present" onclick="createTimetableShare()">Create Share Code</button>
           <output id="timetableShareCode" class="share-code-output" aria-live="polite"></output>
         </div>
         <div class="settings-tool-block">
           <h4>Import a timetable</h4>
-          <p>Enter a classmate’s code, then choose how it should be applied.</p>
+          <p>Enter a classmate’s code. If it’s for another semester, you’ll be prompted to switch to that semester first.</p>
           <label for="timetableImportCode">Timetable share code</label>
           <input id="timetableImportCode" class="modal-input" type="text" placeholder="TT-4821" autocomplete="off" spellcheck="false">
           <div class="settings-tool-controls settings-share-actions">
@@ -2903,7 +2992,11 @@ function openSettingsTab(tab) {
     panel.innerHTML = '<h3>Events</h3><p>Open the Events tab to add and manage exams, assignments, fests, holidays, and personal events.</p><button class="btn-present" onclick="toggleSettings(false);switchTab(\'events\')">Open Events</button>';
     return;
   }
-  if (tab === 'reset') { panel.innerHTML = '<h3>Reset Timetable</h3><p>Restore your saved default timetable and clear attendance logs.</p><button class="btn-absent" onclick="toggleSettings(false);resetToDefaultTimetable()">Reset Default Timetable</button>'; return; }
+  if (tab === 'reset') {
+    const semLabel = getSemesterDisplayLabel(currentSemester);
+    panel.innerHTML = `<h3>Reset Timetable (${escapeEventText(semLabel)})</h3><p>Restore the saved default timetable for <strong>${escapeEventText(semLabel)}</strong> and clear its attendance logs. Other semesters are unaffected.</p><button class="btn-absent" onclick="toggleSettings(false);resetToDefaultTimetable()">Reset ${escapeEventText(semLabel)} Default</button>`;
+    return;
+  }
   const modalType = actionMap[tab];
   openModal(modalType);
   const modalContent = document.getElementById('modalContent');
@@ -2926,6 +3019,7 @@ const SETTINGS_TAB_ICONS = {
   reset: '<path d="M4 11a8 8 0 1 1 2.3 5.7M4 5v6h6"/>',
   events: '<path d="M5 4h14v17H5zM8 2v4M16 2v4M5 9h14M8 13h2M14 13h2M8 17h2"/>',
   sharing: '<circle cx="18" cy="5" r="2.5"/><circle cx="6" cy="12" r="2.5"/><circle cx="18" cy="19" r="2.5"/><path d="m8.3 10.8 7.4-4.6M8.3 13.2l7.4 4.6"/>',
+  aiImport: '<path d="M4 7V5a1 1 0 0 1 1-1h2M17 4h2a1 1 0 0 1 1 1v2M20 17v2a1 1 0 0 1-1 1h-2M7 20H5a1 1 0 0 1-1-1v-2"/><path d="M8 12h8M12 8v8"/>',
   notifications: '<path d="M18 8a6 6 0 1 0-12 0c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.7 21a2 2 0 0 1-3.4 0"/>'
 };
 
@@ -4635,4 +4729,406 @@ function saveSemesterCustomLabel() {
   saveToDatabase();
   renderUI();
   forceCloseModal();
+}
+
+// ==========================================
+// 14. AI TIMETABLE EXTRACTION (Cloudflare Worker, No BYOK)
+// ==========================================
+const TIMETABLE_AI_PROXY_URL = 'https://attendance-timetable-ai.quizpilot-api.workers.dev';
+const aiTimetableState = {
+  file: null,
+  lastFileName: '',
+  result: null,
+  selected: [],
+  previousCourses: null
+};
+
+function showAiExtractionLoader(title = 'Extracting timetable…', subtitle = 'Reading your schedule with Gemini. This may take a few seconds.') {
+  let overlay = document.getElementById('aiLoadingOverlay');
+  if (!overlay) {
+    overlay = document.createElement('div');
+    overlay.id = 'aiLoadingOverlay';
+    overlay.className = 'ai-loading-overlay';
+    overlay.setAttribute('role', 'status');
+    overlay.setAttribute('aria-live', 'polite');
+    overlay.innerHTML = `
+      <div class="ai-loading-card">
+        <div class="ai-loading-spinner" aria-hidden="true"></div>
+        <strong id="aiLoadingTitle"></strong>
+        <small id="aiLoadingSubtitle"></small>
+      </div>`;
+    document.body.appendChild(overlay);
+  }
+  const t = document.getElementById('aiLoadingTitle');
+  const s = document.getElementById('aiLoadingSubtitle');
+  if (t) t.textContent = title;
+  if (s) s.textContent = subtitle;
+  document.body.classList.add('scroll-locked');
+}
+
+function hideAiExtractionLoader() {
+  const overlay = document.getElementById('aiLoadingOverlay');
+  if (overlay) overlay.remove();
+  if (!document.getElementById('modalOverlay')?.classList.contains('active')) {
+    document.body.classList.remove('scroll-locked');
+  }
+}
+
+function mergeExtractedCoursesIntoState(chosen) {
+  chosen.forEach(item => {
+    const cleanName = (item.name || '').trim();
+    if (!cleanName) return;
+    const cleanCode = (item.code || 'CUSTOM').trim().toUpperCase() || 'CUSTOM';
+    const existing = courses.find(c =>
+      (cleanCode !== 'CUSTOM' && c.code && c.code.toUpperCase() === cleanCode)
+      || (c.name || '').toLowerCase() === cleanName.toLowerCase()
+    );
+
+    if (existing) {
+      const merged = JSON.parse(JSON.stringify(existing.schedule || {}));
+      Object.entries(item.schedule || {}).forEach(([day, slots]) => {
+        if (!merged[day]) merged[day] = [];
+        slots.forEach(slot => {
+          const dup = merged[day].some(s => s.start === slot.start && s.end === slot.end);
+          if (!dup) merged[day].push({ ...slot });
+        });
+      });
+      existing.schedule = merged;
+      if ((!existing.code || existing.code === 'CUSTOM') && cleanCode !== 'CUSTOM') existing.code = cleanCode;
+    } else {
+      courses.push({
+        id: Date.now() + Math.random(),
+        name: cleanName,
+        code: cleanCode,
+        present: 0,
+        absent: 0,
+        schedule: JSON.parse(JSON.stringify(item.schedule || {}))
+      });
+    }
+  });
+}
+
+function undoLastAiTimetableImport() {
+  if (!aiTimetableState.previousCourses) return forceCloseModal();
+  courses = JSON.parse(JSON.stringify(aiTimetableState.previousCourses));
+  aiTimetableState.previousCourses = null;
+  addHistory('Undid last AI Timetable Import');
+  saveToDatabase();
+  snapshotSemester();
+  renderUI();
+  forceCloseModal();
+}
+
+function showAiReviewPopup(courseCount, slotCount, warnings, elapsedMs) {
+  const modalOverlay = document.getElementById('modalOverlay');
+  const modalContent = document.getElementById('modalContent');
+  if (!modalOverlay || !modalContent) return;
+
+  const warningsHtml = (warnings && warnings.length)
+    ? `<ul class="ai-tt-warnings" style="text-align:left; margin:12px 0 4px;">${warnings.map(w => `<li>${escapeEventText(w)}</li>`).join('')}</ul>`
+    : '';
+
+  modalContent.className = 'modal-content';
+  modalContent.innerHTML = `
+    <button class="close-btn" onclick="forceCloseModal()" aria-label="Close">×</button>
+    <h2 style="margin-bottom:6px;">Timetable Imported — Please Re-Check</h2>
+    <p style="color:var(--text-sub); font-size:0.88rem; line-height:1.5; margin-bottom:10px;">
+      Extracted <strong>${courseCount}</strong> course${courseCount === 1 ? '' : 's'} (${slotCount} weekly slot${slotCount === 1 ? '' : 's'})${elapsedMs ? ` in <strong>${(elapsedMs / 1000).toFixed(1)}s</strong>` : ''}.
+    </p>
+    <p style="color:var(--text-main); font-size:0.86rem; line-height:1.5; margin-bottom:12px; padding:10px 12px; border-radius:10px; border:1px solid var(--border-color); background:var(--bg-color);">
+      AI can occasionally miss a class or misread a time slot. Please verify each day and tap the <strong>pencil icon</strong> on the timetable to edit anything if needed.
+    </p>
+    ${warningsHtml}
+    <div style="display:flex; gap:8px; flex-wrap:wrap; margin-top:14px;">
+      <button type="button" class="btn-present" style="flex:1 1 140px; padding:11px 14px;" onclick="forceCloseModal()">Got it, I'll check</button>
+      ${aiTimetableState.previousCourses !== null ? `<button type="button" class="weekly-planner-btn" style="flex:0 1 auto; padding:11px 14px;" onclick="undoLastAiTimetableImport()">Undo</button>` : ''}
+    </div>`;
+  modalOverlay.classList.add('active');
+  document.body.classList.add('scroll-locked');
+}
+
+function getTimetableAiProxyUrl() {
+  if (TIMETABLE_AI_PROXY_URL) return TIMETABLE_AI_PROXY_URL.replace(/\/+$/, '');
+  const host = (typeof window !== 'undefined' && window.location) ? window.location.hostname : '';
+  if (host === 'localhost' || host === '127.0.0.1') return 'http://localhost:8787';
+  return '';
+}
+
+function setAiTimetableStatus(msg, kind = '') {
+  const el = document.getElementById('aiTimetableStatus');
+  if (!el) return;
+  el.style.display = msg ? 'block' : 'none';
+  el.className = `ai-tt-status${kind ? ` ${kind}` : ''}`;
+  el.textContent = msg || '';
+}
+
+async function checkTimetableAiHealth() {
+  const proxyUrl = getTimetableAiProxyUrl();
+  if (!proxyUrl) return setAiTimetableStatus('AI timetable worker is not configured yet.', 'error');
+  setAiTimetableStatus('Checking worker…');
+  try {
+    const res = await fetch(`${proxyUrl}/health`, { method: 'GET' });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+    const keyState = data?.provider?.gemini ? 'Gemini key ready' : 'GEMINI_API_KEY missing in Worker';
+    setAiTimetableStatus(`Worker online (${data.model || 'gemini-3.5-flash-lite'}) — ${keyState}.`, data?.provider?.gemini ? 'ok' : 'error');
+  } catch (err) {
+    setAiTimetableStatus(`Cannot reach ${proxyUrl}: ${err.message}`, 'error');
+  }
+}
+
+function handleAiTimetableFileChange(file) {
+  aiTimetableState.file = file || null;
+  aiTimetableState.lastFileName = file ? `${file.name} (${Math.max(1, Math.round(file.size / 1024))} KB)` : '';
+  const lbl = document.getElementById('aiTimetableFileName');
+  if (lbl) lbl.textContent = aiTimetableState.lastFileName;
+}
+
+function readFileAsBase64(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const result = String(reader.result || '');
+      resolve(result.replace(/^data:[^;]+;base64,/, ''));
+    };
+    reader.onerror = () => reject(new Error('Could not read file.'));
+    reader.readAsDataURL(file);
+  });
+}
+
+async function compressTimetableFile(file) {
+  if (!file) return null;
+  const type = String(file.type || '').toLowerCase();
+  if (type === 'application/pdf') {
+    const base64 = await readFileAsBase64(file);
+    return { mimeType: 'application/pdf', base64 };
+  }
+  if (!type.startsWith('image/')) {
+    throw new Error('Unsupported file type. Use JPEG, PNG, WebP, or PDF.');
+  }
+
+  // Send crisp screenshots / moderate images directly to preserve tiny cell & legend text for OCR
+  if (['image/png', 'image/jpeg', 'image/webp'].includes(type) && file.size <= 2.5 * 1024 * 1024) {
+    const base64 = await readFileAsBase64(file);
+    return {
+      mimeType: type,
+      base64,
+      approxKb: Math.round(file.size / 1024)
+    };
+  }
+
+  const dataUrl = await new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result || ''));
+    reader.onerror = () => reject(new Error('Could not read image.'));
+    reader.readAsDataURL(file);
+  });
+
+  const img = await new Promise((resolve, reject) => {
+    const el = new Image();
+    el.onload = () => resolve(el);
+    el.onerror = () => reject(new Error('Could not decode image.'));
+    el.src = dataUrl;
+  });
+
+  const maxSide = 2400;
+  const scale = Math.min(1, maxSide / Math.max(img.width || 1, img.height || 1));
+  const width = Math.max(1, Math.round(img.width * scale));
+  const height = Math.max(1, Math.round(img.height * scale));
+  const canvas = document.createElement('canvas');
+  canvas.width = width;
+  canvas.height = height;
+  const ctx = canvas.getContext('2d');
+  ctx.fillStyle = '#ffffff';
+  ctx.fillRect(0, 0, width, height);
+  ctx.drawImage(img, 0, 0, width, height);
+  const compressed = canvas.toDataURL('image/jpeg', 0.92);
+  return {
+    mimeType: 'image/jpeg',
+    base64: compressed.replace(/^data:[^;]+;base64,/, ''),
+    approxKb: Math.round((compressed.length * 0.75) / 1024)
+  };
+}
+
+async function extractTimetableWithAI() {
+  const proxyUrl = getTimetableAiProxyUrl();
+  if (!proxyUrl) return setAiTimetableStatus('AI timetable worker is not configured yet.', 'error');
+
+  const file = aiTimetableState.file;
+  const text = (document.getElementById('aiTimetableText')?.value || '').trim();
+  const extraText = (document.getElementById('aiTimetableHint')?.value || '').trim();
+  if (!file && !text) {
+    return setAiTimetableStatus('Upload a timetable image/PDF or paste timetable text first.', 'error');
+  }
+
+  const btn = document.getElementById('aiExtractBtn');
+  if (btn) btn.disabled = true;
+  showAiExtractionLoader('Preparing timetable…', 'Optimizing your file for accurate extraction.');
+
+  try {
+    const payload = { extraText };
+    if (file) {
+      setAiTimetableStatus('Preparing file…');
+      const prepared = await compressTimetableFile(file);
+      payload.imageBase64 = prepared.base64;
+      payload.mimeType = prepared.mimeType;
+    }
+    if (text) payload.text = text;
+
+    const headers = { 'Content-Type': 'application/json' };
+    if (currentUser && typeof currentUser.getIdToken === 'function') {
+      const idToken = await currentUser.getIdToken();
+      headers.Authorization = `Bearer ${idToken}`;
+    }
+
+    setAiTimetableStatus('Extracting classes with Gemini…');
+    showAiExtractionLoader('Extracting classes…', 'Reading periods, legend, and weekly schedule with Gemini.');
+    const res = await fetch(`${proxyUrl}/ai/timetable`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify(payload)
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+
+    const extracted = Array.isArray(data.courses) ? data.courses : [];
+    const warnings = Array.isArray(data.warnings) ? data.warnings : [];
+    aiTimetableState.result = {
+      courses: extracted,
+      warnings,
+      _meta: data._meta || {}
+    };
+    aiTimetableState.selected = extracted.map(() => true);
+
+    renderAiTimetablePreview();
+    if (!extracted.length) {
+      setAiTimetableStatus('No classes detected. Try a sharper image or crop closer to the grid.', 'error');
+    } else {
+      const totalSlots = extracted.reduce((sum, c) => sum + Object.values(c.schedule || {}).reduce((s, arr) => s + arr.length, 0), 0);
+      const ms = data?._meta?.elapsedMs;
+      aiTimetableState.previousCourses = JSON.parse(JSON.stringify(courses));
+      mergeExtractedCoursesIntoState(extracted);
+      addHistory(`AI Timetable Import: ${extracted.length} course${extracted.length === 1 ? '' : 's'}`);
+      saveToDatabase();
+      snapshotSemester();
+      hideAiExtractionLoader();
+      switchTab('timetable');
+      showAiReviewPopup(extracted.length, totalSlots, warnings, ms);
+    }
+  } catch (err) {
+    setAiTimetableStatus(`Extraction failed: ${err.message}`, 'error');
+  } finally {
+    hideAiExtractionLoader();
+    if (btn) btn.disabled = false;
+  }
+}
+
+function toggleAiCourseInclude(idx, checked) {
+  aiTimetableState.selected[idx] = Boolean(checked);
+}
+
+function updateAiCourseField(idx, field, value) {
+  const course = aiTimetableState.result?.courses?.[idx];
+  if (!course) return;
+  course[field] = String(value || '').trim();
+}
+
+function renderAiTimetablePreview() {
+  const box = document.getElementById('aiTimetablePreview');
+  const data = aiTimetableState.result;
+  if (!box || !data) return;
+
+  const list = data.courses || [];
+  const meta = data._meta || {};
+  const totalSlots = list.reduce((sum, c) => sum + Object.values(c.schedule || {}).reduce((s, arr) => s + arr.length, 0), 0);
+
+  const warningsHtml = (data.warnings && data.warnings.length)
+    ? `<ul class="ai-tt-warnings">${data.warnings.map(w => `<li>${escapeEventText(w)}</li>`).join('')}</ul>`
+    : '';
+
+  const coursesHtml = list.map((course, idx) => {
+    const checked = aiTimetableState.selected[idx] !== false;
+    const chips = [];
+    const dayOrder = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
+    dayOrder.forEach(day => {
+      (course.schedule?.[day] || []).forEach(slot => {
+        const extra = [slot.room, slot.professor].filter(Boolean).join(' · ');
+        chips.push(`<span class="ai-tt-slot-chip">${escapeEventText(day.slice(0, 3))} ${escapeEventText(slot.start)}–${escapeEventText(slot.end)}${extra ? ` (${escapeEventText(extra)})` : ''}</span>`);
+      });
+    });
+    return `
+      <div class="ai-tt-course-card">
+        <div class="ai-tt-course-head">
+          <input type="checkbox" ${checked ? 'checked' : ''} aria-label="Include ${escapeEventAttribute(course.name)}" onchange="toggleAiCourseInclude(${idx}, this.checked)">
+          <input type="text" class="ai-tt-name-input" value="${escapeEventAttribute(course.name)}" aria-label="Course name" onchange="updateAiCourseField(${idx}, 'name', this.value)">
+          <input type="text" class="ai-tt-code-input" value="${escapeEventAttribute(course.code || 'CUSTOM')}" aria-label="Course code" onchange="updateAiCourseField(${idx}, 'code', this.value)">
+        </div>
+        <div class="ai-tt-slot-chips">${chips.join('')}</div>
+      </div>`;
+  }).join('');
+
+  box.style.display = 'block';
+  box.innerHTML = `
+    <h4>2. Review extracted courses</h4>
+    <div class="ai-tt-meta">
+      <span class="ai-tt-badge">${list.length} course${list.length === 1 ? '' : 's'}</span>
+      <span class="ai-tt-badge">${totalSlots} weekly slot${totalSlots === 1 ? '' : 's'}</span>
+      ${meta.model ? `<span class="ai-tt-badge">${escapeEventText(meta.model)}</span>` : ''}
+      ${meta.elapsedMs ? `<span class="ai-tt-badge">${(meta.elapsedMs / 1000).toFixed(1)}s</span>` : ''}
+    </div>
+    ${warningsHtml}
+    ${list.length ? `<div class="ai-tt-course-list">${coursesHtml}</div>
+      <div class="settings-tool-controls settings-share-actions">
+        <button type="button" class="btn-present" onclick="applyAiTimetable('merge')">Merge with timetable</button>
+        <button type="button" class="btn-absent" onclick="applyAiTimetable('replace')">Replace timetable</button>
+      </div>
+      <p class="settings-tool-note">Merge adds new courses and combines matching course schedules. Replace clears this semester's courses and attendance counts.</p>`
+      : '<p class="settings-tool-note">Nothing to import yet.</p>'}`;
+}
+
+async function applyAiTimetable(mode) {
+  const list = aiTimetableState.result?.courses || [];
+  const chosen = list.filter((c, idx) => aiTimetableState.selected[idx] !== false && (c.name || '').trim());
+  if (!chosen.length) {
+    return setAiTimetableStatus('Select at least one course to import.', 'error');
+  }
+  const label = mode === 'merge' ? 'Merge' : 'Replace';
+  if (!(await confirmDataChange(`${label} your timetable using ${chosen.length} AI-extracted course${chosen.length === 1 ? '' : 's'}`, true))) return;
+
+  if (mode === 'replace') courses = [];
+  chosen.forEach(item => {
+    const cleanName = item.name.trim();
+    const cleanCode = (item.code || 'CUSTOM').trim().toUpperCase() || 'CUSTOM';
+    const existing = mode === 'merge'
+      ? courses.find(c => (c.name || '').toLowerCase() === cleanName.toLowerCase())
+      : null;
+
+    if (existing) {
+      const merged = JSON.parse(JSON.stringify(existing.schedule || {}));
+      Object.entries(item.schedule || {}).forEach(([day, slots]) => {
+        if (!merged[day]) merged[day] = [];
+        slots.forEach(slot => {
+          const dup = merged[day].some(s => s.start === slot.start && s.end === slot.end);
+          if (!dup) merged[day].push({ ...slot });
+        });
+      });
+      existing.schedule = merged;
+      if ((!existing.code || existing.code === 'CUSTOM') && cleanCode !== 'CUSTOM') existing.code = cleanCode;
+    } else {
+      courses.push({
+        id: Date.now() + Math.random(),
+        name: cleanName,
+        code: cleanCode,
+        present: 0,
+        absent: 0,
+        schedule: JSON.parse(JSON.stringify(item.schedule || {}))
+      });
+    }
+  });
+
+  addHistory(`AI Timetable Import (${label}): ${chosen.length} course${chosen.length === 1 ? '' : 's'}`);
+  saveToDatabase();
+  snapshotSemester();
+  renderUI();
+  setAiTimetableStatus(`Timetable ${mode === 'merge' ? 'merged' : 'replaced'} (${chosen.length} course${chosen.length === 1 ? '' : 's'}).`, 'ok');
 }

@@ -45,6 +45,8 @@ rules_version = '2';
 // Fields:
 //   - schedule: list (required, max 100)
 //   - createdAt: timestamp (required == request.time)
+//   - semester: string (optional, max 40 chars)
+//   - semesterLabel: string (optional, max 60 chars)
 //
 // ===============================================================
 
@@ -176,10 +178,16 @@ service cloud.firestore {
       allow list: if false;
       allow create: if signedIn()
         && code.matches('TT-[0-9]{4}')
-        && request.resource.data.keys().hasOnly(['schedule', 'createdAt'])
+        && request.resource.data.keys().hasOnly(['schedule', 'createdAt', 'semester', 'semesterLabel'])
         && request.resource.data.keys().hasAll(['schedule', 'createdAt'])
         && request.resource.data.schedule is list
         && request.resource.data.schedule.size() <= 100
+        && (!('semester' in request.resource.data)
+          || (request.resource.data.semester is string
+            && request.resource.data.semester.size() <= 40))
+        && (!('semesterLabel' in request.resource.data)
+          || (request.resource.data.semesterLabel is string
+            && request.resource.data.semesterLabel.size() <= 60))
         && request.resource.data.createdAt == request.time;
       allow update, delete: if false;
     }
